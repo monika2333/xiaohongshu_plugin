@@ -26,6 +26,7 @@
     data: "采集数据.json"
   });
 
+  const STOPPED_MESSAGE = "任务已停止，截图随之停止。";
   const SWITCHED_MESSAGE = "截图期间页签被切走，已停止截图，避免截到别的页面。回到帖文页签后可点「重新截图」。";
   const PERMISSION_MESSAGE = "缺少截图权限：请到设置页把「截图存档」关闭再打开，并允许访问所有网站。";
 
@@ -934,7 +935,12 @@
     return dataUrl;
   }
 
-  async function captureLong(tabId, mode, startY, endCap, maxScreens, onScreen) {
+  // shouldStop：用户在任务条上停止了这个任务，下一屏之前就停
+  function throwIfStopped(shouldStop) {
+    if (typeof shouldStop === "function" && shouldStop()) throw new Error(STOPPED_MESSAGE);
+  }
+
+  async function captureLong(tabId, mode, startY, endCap, maxScreens, onScreen, shouldStop) {
     const segments = [];
     let y = startY;
     let inset = 0;
@@ -945,6 +951,7 @@
         truncated = true;
         break;
       }
+      throwIfStopped(shouldStop);
       let geometry = await inPage(tabId, pageMeasure, [mode, Math.max(0, y - inset)]);
       if (!geometry || geometry.error) throw new Error(geometry?.error || "无法测量页面");
       if (Math.abs(geometry.inset - inset) > 0.5) {
@@ -1029,7 +1036,8 @@
   }
 
   // 收尾（评论已加载完、采集脚本还没恢复滚动位置）：定评论区范围，丢掉错位的帧，补截缺口
-  async function liveFinish(tabId, frames, limit = 50, onTopUp) {
+  async function liveFinish(tabId, frames, limit = 50, onTopUp, shouldStop) {
+    throwIfStopped(shouldStop);
     const warnings = [];
     const range = await inPage(tabId, xhsCommentRange, [limit]);
     if (!range || range.error) {
@@ -1064,7 +1072,7 @@
       const long = await captureLong(tabId, "xhs", gap.from, gap.to, MAX_XHS_COMMENT_SCREENS, () => {
         topUp += 1;
         if (typeof onTopUp === "function") onTopUp(topUp);
-      });
+      }, shouldStop);
       segments.push(...long.segments);
       if (long.endY < gap.to - 0.5) warnings.push("评论区有一段没有截到。");
     }
@@ -1082,7 +1090,7 @@
   }
 
   // 截帖文初始屏与评论区长截图。评论已由采集脚本加载好，这里只滚动与截取，结束后恢复滚动位置。
-  async function captureScreens({ tabId, platform, limit = 50, onProgress } = {}) {
+  async function captureScreens({ tabId, platform, limit = 50, onProgress, shouldStop } = {}) {
     if (!(await hasCapturePermission())) throw new Error(PERMISSION_MESSAGE);
     const mode = platform === "weibo" ? "weibo" : "xhs";
     const report = (text) => { if (typeof onProgress === "function") onProgress(text); };
@@ -1090,6 +1098,7 @@
     const warnings = [];
     const original = await inPage(tabId, pageScrollPosition, [mode]).catch(() => null);
     try {
+      throwIfStopped(shouldStop);
       report("正在截取帖文初始屏");
       const first = await inPage(tabId, pageMeasure, [mode, 0]);
       if (!first || first.error) throw new Error(first?.error || "无法测量页面");
@@ -1107,7 +1116,7 @@
       }
       const maxScreens = mode === "xhs" ? MAX_XHS_COMMENT_SCREENS : MAX_WEIBO_COMMENT_SCREENS;
       const long = await captureLong(tabId, mode, range.startY, endCap, maxScreens,
-        (screen) => report(`正在截取评论区（第 ${screen} 屏）`));
+        (screen) => report(`正在截取评论区（第 ${screen} 屏）`), shouldStop);
       if (!long.segments.length) {
         warnings.push("评论区没有截到内容。");
         return { files, warnings };
@@ -1138,6 +1147,7 @@
     CAPTURE_ORIGINS,
     FILE_NAMES,
     SWITCHED_MESSAGE,
+    STOPPED_MESSAGE,
     PERMISSION_MESSAGE,
     captureMeta,
     captureKey,

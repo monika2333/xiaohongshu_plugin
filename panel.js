@@ -362,6 +362,7 @@ async function stopTask(key) {
     : String(key).startsWith("page:") ? Number(String(key).slice(5)) : null;
   const requests = [];
   if (Number.isInteger(tabId)) {
+    stopArchiveForTab(tabId);
     requests.push(chrome.tabs.sendMessage(tabId, { type: "XHS_CANCEL_CAPTURE" }).catch(() => null));
     requests.push(chrome.runtime.sendMessage({ type: "XHS_AI_CANCEL_TASK", key: pageTaskKey(tabId) }).catch(() => null));
   }
@@ -3503,7 +3504,8 @@ async function runLiveCapturePhase(tabId, message) {
     try {
       setArchiveCapturing(live, "正在核对评论区截图");
       finished = await Archive.liveFinish(tabId, live.frames, LIMIT,
-        (screen) => setArchiveCapturing(live, `正在补截评论区（第 ${screen} 屏）`));
+        (screen) => setArchiveCapturing(live, `正在补截评论区（第 ${screen} 屏）`),
+        () => Boolean(live.stopped));
     } catch (error) {
       failLiveCapture(live, error);
       return { ok: false };
@@ -3550,7 +3552,8 @@ async function runArchiveScreens(job) {
       tabId: job.tabId,
       platform: job.meta.platform,
       limit: LIMIT,
-      onProgress: (text) => setArchiveCapturing(job, text)
+      onProgress: (text) => setArchiveCapturing(job, text),
+      shouldStop: () => Boolean(job.stopped)
     });
     job.screens = captured.files;
     job.warnings = captured.warnings || [];
@@ -3627,6 +3630,25 @@ async function finalizeArchive(payload, result = null) {
     await flushArchiveJob(job);
   })();
   await job.finalizing;
+}
+
+// 用户在任务条上停止了这个页签的任务：截图立即停（下一屏之前），已截的丢掉，不写存档
+function stopArchiveForTab(tabId) {
+  archiveState.expected.delete(tabId);
+  const live = archiveState.live.get(tabId);
+  if (live) {
+    archiveState.live.delete(tabId);
+    live.stopped = true;
+    if (!live.closed) failLiveCapture(live, new Error(Archive?.STOPPED_MESSAGE || "任务已停止。"));
+  }
+  for (const job of [...archiveState.jobs.values()]) {
+    if (job.tabId !== tabId || job.historyIds.size) continue;
+    job.stopped = true;
+    archiveState.jobs.delete(job.key);
+  }
+  if (archiveState.capturing?.key === `live:${tabId}`) archiveState.capturing = null;
+  renderArchiveBanner();
+  renderArchiveStatus();
 }
 
 // 采集成功但概括失败：截图与配图先留在内存，重新生成成功、有了概括记录后再写入

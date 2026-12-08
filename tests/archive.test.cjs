@@ -476,7 +476,7 @@ async function settle(rounds = 20) {
   }
 
   // —— 截图流程：初始屏 + 评论区按屏截取拼接，结束后恢复滚动位置 ——
-  async function runCapture({ activeAfter = Infinity, permission = true, rangeError = null } = {}) {
+  async function runCapture({ activeAfter = Infinity, permission = true, rangeError = null, shouldStop } = {}) {
     const calls = { executed: [], captures: 0, restored: null, draws: [] };
     let tabsGetCount = 0;
     let scrollTop = 0;
@@ -539,11 +539,27 @@ async function settle(rounds = 20) {
     let error;
     const progress = [];
     try {
-      result = await Archive.captureScreens({ tabId: 7, platform: "xiaohongshu", limit: 50, onProgress: (text) => progress.push(text) });
+      result = await Archive.captureScreens({ tabId: 7, platform: "xiaohongshu", limit: 50, onProgress: (text) => progress.push(text), shouldStop });
     } catch (caught) {
       error = caught;
     }
     return { Archive, calls, result, error, progress };
+  }
+
+  // v0.24.3 停止任务：截到一半停下，下一屏不再截，滚动位置照样恢复
+  {
+    const unstopped = await runCapture({ shouldStop: () => false });
+    assert.equal(unstopped.calls.captures, 4, "对照：不停止时截 4 屏");
+    const capturedBeforeStop = [];
+    const half = await runCapture({
+      shouldStop: () => {
+        capturedBeforeStop.push(1);
+        return capturedBeforeStop.length > 2;
+      }
+    });
+    assert.equal(half.error?.message, half.Archive.STOPPED_MESSAGE);
+    assert.ok(half.calls.captures < 4, "停止后不再继续截");
+    assert.equal(half.calls.restored, 120, "停止后也要恢复原来的滚动位置");
   }
 
   {
@@ -644,6 +660,10 @@ async function settle(rounds = 20) {
     };
     const { Archive } = loadArchive(chromeMock);
     const topUps = [];
+    // v0.24.3 任务被停止：不再补截，直接报停止
+    const stoppedFinish = await Archive.liveFinish(7, frames, 50, null, () => true).catch((error) => error);
+    assert.equal(stoppedFinish.message, Archive.STOPPED_MESSAGE);
+    assert.equal(captures, 0, "停止后一屏都不截");
     const finished = await Archive.liveFinish(7, frames, 50, (screen) => topUps.push(screen));
     assert.equal(finished.reused, 2);
     assert.equal(finished.topUp, 1);
