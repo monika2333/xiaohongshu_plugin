@@ -97,7 +97,9 @@ h1 { margin-bottom: 0; font-size: 25px; line-height: 1; letter-spacing: .04em; }
 .task-strip { margin-top: 14px; padding: 10px 11px 6px; background: rgba(255, 252, 245, .68); border: 1px solid var(--ink); box-shadow: 3px 3px 0 var(--paper-deep); }
 .task-strip h2 { margin: 0; font-size: 13px; }
 .task-list { margin-top: 4px; }
-.task-item { cursor: pointer; }
+.task-item { cursor: pointer; grid-template-columns: auto 1fr auto auto auto; }
+.task-item[data-stopping="true"] { opacity: .6; }
+.task-stop:disabled { cursor: default; }
 .task-item:hover { background: rgba(255, 252, 245, .8); }
 .task-spinner { width: 11px; height: 11px; border: 2px solid var(--paper-deep); border-top-color: var(--red); border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }

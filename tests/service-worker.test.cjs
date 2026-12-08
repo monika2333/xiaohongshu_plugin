@@ -2075,6 +2075,55 @@ const payload = {
   const manualCtxHistory = (await context.listHistory()).items.find((entry) => entry.id === "hist-manual-ctx");
   assert.equal(manualCtxHistory.result.notification.sentText, manualCtxText);
 
+  // —— v0.24.0 停止任务：任务条点停止后中断正在进行的模型请求，不写历史、不推送 ——
+  const fetchBeforeCancel = context.fetch;
+  let markCancelFetchStarted;
+  const cancelFetchStarted = new Promise((resolve) => { markCancelFetchStarted = resolve; });
+  const cancelFetchUrls = [];
+  context.fetch = (url, options) => new Promise((resolve, reject) => {
+    cancelFetchUrls.push(String(url));
+    markCancelFetchStarted();
+    options?.signal?.addEventListener("abort", () => {
+      const error = new Error("The operation was aborted.");
+      error.name = "AbortError";
+      reject(error);
+    });
+  });
+  const historyCountBeforeCancel = (await context.listHistory()).items.length;
+  const cancelling = context.withCancellable(
+    "shot:single",
+    (signal) => context.summarizePayload(textOnlyPayload, true, () => {}, null, { signal })
+  ).catch((error) => error);
+  await cancelFetchStarted;
+  assert.equal(context.cancelTask({ key: "shot:other" }).cancelled, 0, "别的任务键不受影响");
+  assert.equal(context.cancelTask({ key: "shot:single" }).cancelled, 1);
+  const cancelError = await cancelling;
+  assert.ok(cancelError instanceof Error || cancelError?.message);
+  assert.equal(cancelError.cancelled, true);
+  assert.equal(cancelError.message, "任务已停止。");
+  assert.equal((await context.listHistory()).items.length, historyCountBeforeCancel, "停止的任务不应写历史");
+  assert.equal(cancelFetchUrls.length, 1, "停止后不应再发模型请求或推送飞书");
+  assert.equal(context.cancelTask({ key: "shot:single" }).cancelled, 0, "收尾后任务键应已注销");
+  // 已经停止的信号：不再发请求
+  const preAborted = new AbortController();
+  preAborted.abort();
+  const preAbortedError = await context.summarizePayload(textOnlyPayload, true, () => {}, null, { signal: preAborted.signal })
+    .catch((error) => error);
+  assert.equal(preAbortedError.cancelled, true);
+  assert.equal(cancelFetchUrls.length, 1);
+  context.fetch = fetchBeforeCancel;
+
+  // 内容脚本上报的停止记为 cancelled，不记成失败
+  const cancelledWorkflow = await context.recordWorkflowFailure({
+    pageSessionId: "session-cancelled",
+    pageUrl: "https://www.xiaohongshu.com/explore/6a76029300000000250070c1",
+    error: "任务已停止。",
+    cancelled: true
+  }, { tab: { id: 913, title: "停止测试" }, url: "https://www.xiaohongshu.com/explore/6a76029300000000250070c1" });
+  assert.equal(cancelledWorkflow.status, "cancelled");
+  assert.equal(cancelledWorkflow.progress.title, "已停止");
+  assert.equal(cancelledWorkflow.result, null);
+
   process.stdout.write("service-worker and AI pipeline smoke tests passed\n");
 })().catch((error) => {
   console.error(error);

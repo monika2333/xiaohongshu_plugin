@@ -283,6 +283,127 @@ async function captureAndSummarizeWithOverlappingVision() {
   assert.equal(summaryMessage.preparedVision.key, "vision-key");
 }
 
+// v0.24.0 停止任务：侧边栏发 XHS_CANCEL_CAPTURE 后，当前任务不再调用文字模型，回复 cancelled，并按停止上报
+async function cancelCaptureMidway() {
+  let commentLoaded = false;
+  const image = {
+    currentSrc: "https://sns-webpic-qc.xhscdn.com/parallel-test.webp",
+    src: "https://sns-webpic-qc.xhscdn.com/parallel-test.webp",
+    naturalWidth: 1080,
+    naturalHeight: 1440
+  };
+  const commentItem = {
+    id: "comment-parallel",
+    querySelector: () => null
+  };
+  const commentParent = {
+    querySelector: () => commentItem,
+    querySelectorAll: () => []
+  };
+  const scroller = {
+    scrollTop: 0,
+    scrollHeight: 1000,
+    clientHeight: 500,
+    dispatchEvent() { commentLoaded = true; }
+  };
+  const detailRoot = createDetailRoot();
+  const baseQuerySelector = detailRoot.querySelector.bind(detailRoot);
+  detailRoot.querySelector = (selector) => selector === ".note-scroller" ? scroller : baseQuerySelector(selector);
+  detailRoot.querySelectorAll = (selector) => {
+    if (selector === ".img-container img, .note-slider-img img, [class*='slider'] img") return [image];
+    if (selector === ".parent-comment") return commentLoaded ? [commentParent] : [];
+    return [];
+  };
+
+  let messageListener;
+  let resolveVision;
+  let signalVisionStarted;
+  const visionStarted = new Promise((resolve) => { signalVisionStarted = resolve; });
+  const runtimeMessages = [];
+  const document = {
+    title: "清华听涛园食堂异物 - 小红书",
+    querySelector: (selector) => selector === "#noteContainer" ? detailRoot : null
+  };
+  const chrome = {
+    runtime: {
+      onMessage: { addListener(listener) { messageListener = listener; } },
+      sendMessage(message) {
+        runtimeMessages.push(message);
+        if (message.type === "XHS_AI_PREPARE_VISION") {
+          signalVisionStarted();
+          return new Promise((resolve) => {
+            resolveVision = () => resolve({
+              ok: true,
+              preparedVision: { key: "vision-key", items: [], status: "analyzed" }
+            });
+          });
+        }
+        if (message.type === "XHS_AI_SUMMARIZE_PAGE") {
+          return Promise.resolve({ ok: true, result: { text: "测试概括" } });
+        }
+        return Promise.resolve({ ok: true });
+      }
+    },
+    storage: { local: { set: async () => {} } }
+  };
+  const context = {
+    chrome,
+    crypto: { randomUUID: () => "cancel-page-session" },
+    document,
+    Event,
+    globalThis: null,
+    location: {
+      href: `https://www.xiaohongshu.com/explore/${NOTE_ID}`,
+      pathname: `/explore/${NOTE_ID}`
+    },
+    setTimeout,
+    clearTimeout,
+    URL
+  };
+  context.globalThis = context;
+  vm.runInNewContext(
+    fs.readFileSync(path.join(__dirname, "..", "capture-common.js"), "utf8") + "\n" +
+    fs.readFileSync(path.join(__dirname, "..", "content-script.js"), "utf8"),
+    context,
+    { filename: "content-script.js" }
+  );
+
+  const send = (message) => new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error("cancel workflow response timed out")), 2000);
+    messageListener(message, {}, (response) => {
+      clearTimeout(timeout);
+      resolve(response);
+    });
+  });
+
+  // 没有任务时停止不留标记
+  const idleCancel = await send({ type: "XHS_CANCEL_CAPTURE" });
+  assert.equal(idleCancel.cancelled, false);
+
+  const responsePromise = send({ type: "XHS_CAPTURE_AND_SUMMARIZE", options: { limit: 1 } });
+  await visionStarted;
+  const cancelResponse = await send({ type: "XHS_CANCEL_CAPTURE" });
+  assert.equal(cancelResponse.ok, true);
+  assert.equal(cancelResponse.cancelled, true);
+  resolveVision();
+  const response = await responsePromise;
+  assert.equal(response.ok, false);
+  assert.equal(response.cancelled, true);
+  assert.equal(runtimeMessages.some((message) => message.type === "XHS_AI_SUMMARIZE_PAGE"), false, "停止后不应再调用文字模型");
+  const failure = runtimeMessages.find((message) => message.type === "XHS_AI_WORKFLOW_FAILED");
+  assert.ok(failure);
+  assert.equal(failure.cancelled, true);
+
+  // 停止标记只作用于那一次：再次提取照常完成
+  commentLoaded = false;
+  const nextPromise = send({ type: "XHS_CAPTURE_AND_SUMMARIZE", options: { limit: 1 } });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  resolveVision();
+  const next = await nextPromise;
+  assert.equal(next.ok, true);
+  assert.ok(runtimeMessages.some((message) => message.type === "XHS_AI_SUMMARIZE_PAGE"));
+}
+
 async function captureForMergeWithOverlappingVision() {
   let commentLoaded = false;
   const image = {
@@ -558,6 +679,7 @@ function captureFromDelayedPage(detailRoot, timing = {}, archiveRespond = null, 
   assert.equal(notReadyContext.detailReady, false);
 
   await captureAndSummarizeWithOverlappingVision();
+  await cancelCaptureMidway();
   await captureForMergeWithOverlappingVision();
 
   // 1) 新页签场景：标题先渲染（detailReady 为真），互动条与评论数据 250ms 后才挂载。

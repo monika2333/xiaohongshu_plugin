@@ -537,6 +537,57 @@ function basketItem(id, title, { kind = "live_page", platform = "xiaohongshu", l
   assert.equal(taskCount(), 0);
   assert.equal(elements["#task-strip"].hidden, true);
 
+  // —— v0.24.0 停止任务：任务条每行带停止按钮，通知内容脚本与后台中止，不留结果 ——
+  setRuntime(async (message) => {
+    if (message.type === "XHS_AI_CANCEL_TASK") return { ok: true, cancelled: 1 };
+    return { ok: true };
+  });
+  setTabHandler(async (tabId, message) => {
+    if (message.type === "XHS_CANCEL_CAPTURE") return { ok: true, cancelled: true };
+    if (message.type === "XHS_PAGE_CONTEXT") return pageContextFor(tabId);
+    throw new Error(`Unexpected tab message: ${message.type}`);
+  });
+  runtimeListener({
+    type: "XHS_AI_WORKFLOW_STATE",
+    workflow: workflowMessage(8, {
+      status: "working",
+      progress: { state: "working", title: "正在撰写概括", detail: "正在综合证据撰写概括…", percent: 66 }
+    })
+  });
+  assert.equal(taskCount(), 1);
+  assert.match(elements["#task-list"].innerHTML, /class="merge-remove task-stop"[^>]*title="停止这个任务，不生成结果"/);
+  tabsUpdates.length = 0;
+  await elements["#task-list"].listeners.click({
+    stopPropagation() {},
+    target: {
+      closest: (selector) => {
+        if (selector === ".task-item") return { dataset: { key: "page:8" } };
+        if (selector === ".task-stop") return {};
+        return null;
+      }
+    }
+  });
+  await settle();
+  assert.equal(tabsUpdates.length, 0, "点停止不应跳转页签");
+  assert.deepEqual(findTabMessage("XHS_CANCEL_CAPTURE").map((entry) => entry.tabId), [8]);
+  assert.deepEqual(findRuntime("XHS_AI_CANCEL_TASK").map((message) => message.key), ["page:8"]);
+  assert.match(elements["#task-list"].innerHTML, /正在停止…/);
+  assert.match(elements["#task-list"].innerHTML, /data-stopping="true"/);
+  // 内容脚本按停止上报后，任务条撤掉这一行，页签状态显示「已停止」
+  runtimeListener({
+    type: "XHS_AI_WORKFLOW_STATE",
+    workflow: workflowMessage(8, {
+      status: "cancelled",
+      progress: { state: "cancelled", title: "已停止", detail: "已停止这次概括，没有生成结果。", percent: 0 }
+    })
+  });
+  assert.equal(taskCount(), 0);
+  await switchChromeTab(8);
+  assert.equal(elements["#status-title"].textContent, "已停止");
+  assert.equal(elements["#status-card"].dataset.state, "cancelled");
+  assert.equal(elements["#extract-button"].disabled, false);
+  await switchChromeTab(7);
+
   // —— 加入清单路径一：已有 capture 直接 MERGE_ADD，不重新采集 ——
   let basket = [];
   setRuntime(async (message) => {
@@ -622,6 +673,39 @@ function basketItem(id, title, { kind = "live_page", platform = "xiaohongshu", l
   assert.equal(elements["#result-link-row"].hidden, true);
   assert.equal(elements["#result-add-basket-button"].hidden, true);
   assert.equal(taskCount(), 0);
+
+  // —— v0.24.0 停止合并概括：后台按 merge 键中断模型请求，回复 cancelled；状态显示「已停止」，旧结果不被覆盖 ——
+  let rejectStoppedMerge;
+  setRuntime(async (message) => {
+    if (message.type === "XHS_AI_MERGE_SUMMARIZE") {
+      return new Promise((resolve) => { rejectStoppedMerge = () => resolve({ ok: false, error: "任务已停止。", cancelled: true }); });
+    }
+    if (message.type === "XHS_AI_CANCEL_TASK") {
+      rejectStoppedMerge();
+      return { ok: true, cancelled: 1 };
+    }
+    return { ok: true };
+  });
+  const stoppedMergeClick = elements["#regenerate-button"].listeners.click();
+  await settle();
+  assert.equal(taskCount(), 1);
+  await elements["#task-list"].listeners.click({
+    target: {
+      closest: (selector) => {
+        if (selector === ".task-item") return { dataset: { key: "merge" } };
+        if (selector === ".task-stop") return {};
+        return null;
+      }
+    }
+  });
+  await stoppedMergeClick;
+  await settle();
+  assert.deepEqual(findRuntime("XHS_AI_CANCEL_TASK").map((message) => message.key), ["merge"]);
+  assert.equal(findTabMessage("XHS_CANCEL_CAPTURE").length, 0, "合并任务不涉及页签");
+  assert.equal(taskCount(), 0);
+  assert.equal(elements["#status-title"].textContent, "已停止");
+  assert.match(elements["#status-detail"].textContent, /合并概括/);
+  assert.match(elements["#result-text"].value, /合并概括测试/);
 
   // 合并焦点下重新生成走合并概括
   setRuntime(async (message) => {

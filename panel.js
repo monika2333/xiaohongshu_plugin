@@ -327,6 +327,55 @@ function removeTask(key) {
   refreshButtons();
 }
 
+// —— 停止任务：任务条每行带「停止」按钮，中断采集（滚动读评论）与模型调用，不留结果 ——
+
+const STOPPED_STATUS = Object.freeze({
+  state: "cancelled",
+  title: "已停止",
+  detail: "已停止这次概括，没有生成结果。",
+  percent: 0
+});
+// 发出停止后迟迟没有收尾（例如页面已刷新、任务早已不在）时，兜底把这一行撤掉
+const STOP_FALLBACK_MS = 10000;
+
+function taskStopping(key) {
+  return Boolean(tasks.get(key)?.stopping);
+}
+
+// 失败是不是因为用户点了停止：后台 / 内容脚本回复里带 cancelled，或任务条上已标记为停止中
+function stoppedByUser(error, ...keys) {
+  return Boolean(error?.cancelled) || keys.some((key) => key != null && taskStopping(key));
+}
+
+function stopError(response, fallback) {
+  const error = new Error(response?.error || fallback);
+  if (response?.cancelled) error.cancelled = true;
+  return error;
+}
+
+async function stopTask(key) {
+  const task = tasks.get(key);
+  if (!task || task.stopping) return;
+  setTask(key, { stopping: true });
+  const tabId = Number.isInteger(task.tabId)
+    ? task.tabId
+    : String(key).startsWith("page:") ? Number(String(key).slice(5)) : null;
+  const requests = [];
+  if (Number.isInteger(tabId)) {
+    requests.push(chrome.tabs.sendMessage(tabId, { type: "XHS_CANCEL_CAPTURE" }).catch(() => null));
+    requests.push(chrome.runtime.sendMessage({ type: "XHS_AI_CANCEL_TASK", key: pageTaskKey(tabId) }).catch(() => null));
+  }
+  if (!Number.isInteger(tabId) || key !== pageTaskKey(tabId)) {
+    requests.push(chrome.runtime.sendMessage({ type: "XHS_AI_CANCEL_TASK", key }).catch(() => null));
+  }
+  await Promise.all(requests);
+  setTimeout(() => {
+    if (!taskStopping(key)) return;
+    removeTask(key);
+    if (Number.isInteger(tabId) && key === pageTaskKey(tabId)) writePageStatus(tabId, { ...STOPPED_STATUS });
+  }, STOP_FALLBACK_MS);
+}
+
 function taskBadge(task) {
   if (task.kind === "merge") return { label: "合并", className: "merge-badge-merge" };
   if (task.kind === "shot") return { label: "截图", className: "merge-badge-shot" };
@@ -343,11 +392,15 @@ function renderTasks() {
     const meta = task.count != null
       ? `${Math.min(task.count, LIMIT)} / ${LIMIT}`
       : `${Math.max(0, Math.min(100, Number(task.percent) || 0))}%`;
-    return `<li class="merge-item task-item" data-key="${escapeHtml(task.key)}">` +
+    const stopButton = task.stopping
+      ? `<button class="merge-remove task-stop" type="button" disabled title="正在停止">…</button>`
+      : `<button class="merge-remove task-stop" type="button" title="停止这个任务，不生成结果" aria-label="停止任务">✕</button>`;
+    return `<li class="merge-item task-item" data-key="${escapeHtml(task.key)}"${task.stopping ? ' data-stopping="true"' : ""}>` +
       `<span class="task-spinner" aria-hidden="true"></span>` +
       `<span class="merge-item-label" title="${escapeHtml(label)}">${escapeHtml(label)}</span>` +
       `<span class="merge-badge ${badge.className}">${badge.label}</span>` +
-      `<span class="merge-item-meta">${escapeHtml(meta)}</span>` +
+      `<span class="merge-item-meta">${escapeHtml(task.stopping ? "正在停止…" : meta)}</span>` +
+      stopButton +
       "</li>";
   }).join("");
 }
@@ -757,7 +810,7 @@ async function sendCaptureAndSummarize(page, payload, force, givenUrl = null) {
   }
   if (!response?.ok) {
     if (archive) finalizeArchiveForTab(page.tabId);
-    throw new Error(response?.error || "概括未完成。");
+    throw stopError(response, "概括未完成。");
   }
   if (archive) void finalizeArchive(response.capture, response.result);
   else if (payload && Archive) {
@@ -801,6 +854,7 @@ async function waitLinkTabPage(tabId) {
   let rewritten = false;
   let injected = false;
   while (Date.now() < deadline) {
+    if (taskStopping("link")) throw stopError({ cancelled: true, error: STOPPED_STATUS.detail });
     let tab;
     try {
       tab = await chrome.tabs.get(tabId);
@@ -855,6 +909,7 @@ async function runLinkWorkflow(explicitUrl = null) {
     await assertLinkLogin(givenUrl);
     tab = await chrome.tabs.create({ url: givenUrl, active: true });
     const page = await waitLinkTabPage(tab.id);
+    if (taskStopping("link")) throw stopError({ cancelled: true, error: STOPPED_STATUS.detail });
     // 交接：打开阶段的任务条目换成页签级任务，采集阶段由工作流广播接管
     removeTask("link");
     setTask(pageTaskKey(page.tabId), {
@@ -877,6 +932,11 @@ async function runLinkWorkflow(explicitUrl = null) {
     elements.materialInput.value = "";
     clearMaterialFeedback();
   } catch (error) {
+    if (stoppedByUser(error, "link", tab?.id != null ? pageTaskKey(tab.id) : null)) {
+      if (tab && (await tabExists(tab.id))) writePageStatus(tab.id, { ...STOPPED_STATUS });
+      showMaterialFeedback("已停止打开这条链接。");
+      return;
+    }
     const status = {
       state: "error",
       title: tab ? "链接概括未能完成" : "未能概括链接",
@@ -906,6 +966,13 @@ function statusFromWorkflow(workflow) {
       title: progress.title || (workflow.result ? "概括完成" : "已采集完成"),
       detail: progress.detail || (workflow.result ? "已按固定格式生成，可直接复制。" : "页面证据采集完成，可回到插件继续操作。"),
       percent: 100
+    };
+  }
+  if (workflow.status === "cancelled") {
+    return {
+      ...STOPPED_STATUS,
+      title: progress.title || STOPPED_STATUS.title,
+      detail: progress.detail || STOPPED_STATUS.detail
     };
   }
   if (workflow.status === "error") {
@@ -1039,6 +1106,10 @@ async function runFullWorkflow() {
     // 后台在链接归位前把推送标记为 deferred：现在用最终文本补发一次（只发这一条）
     await finalizeDeferredFeishu("tab", { tabId: page.tabId, relinked, title: "概括完成" });
   } catch (error) {
+    if (stoppedByUser(error, key)) {
+      writePageStatus(page.tabId, { ...STOPPED_STATUS });
+      return;
+    }
     writePageStatus(page.tabId, {
       state: "error",
       title: "未能完成",
@@ -1064,10 +1135,13 @@ async function regenerateShot() {
     detail: "复用截图证据，重新调用文字模型…",
     percent: 66
   });
+  // 截图的重新生成借当前页签的内容脚本跑：记下页签，停止时一并通知它
   shotSlot.status = { state: "working", title: "正在重新生成", detail: "复用页面与图片证据，重新调用文字模型…", percent: 66 };
   renderStatus(shotSlot.status);
   try {
     const page = await prepareCurrentPage();
+    if (taskStopping("shot:single")) throw stopError({ cancelled: true, error: STOPPED_STATUS.detail });
+    setTask("shot:single", { tabId: page.tabId });
     const response = await sendCaptureAndSummarize(page, capture, true);
     shotSlot.result = response.result;
     shotSlot.status = {
@@ -1077,7 +1151,9 @@ async function regenerateShot() {
       percent: 100
     };
   } catch (error) {
-    shotSlot.status = { state: "error", title: "重新生成失败", detail: error?.message || "发生未知错误。", percent: 66 };
+    shotSlot.status = stoppedByUser(error, "shot:single")
+      ? { ...STOPPED_STATUS }
+      : { state: "error", title: "重新生成失败", detail: error?.message || "发生未知错误。", percent: 66 };
   } finally {
     removeTask("shot:single");
   }
@@ -1118,6 +1194,10 @@ async function regenerateActiveTab() {
     const relinked = await settlePendingLinkAfterWorkflow(page.tabId, null);
     await finalizeDeferredFeishu("tab", { tabId: page.tabId, relinked, title: "重新生成完成" });
   } catch (error) {
+    if (stoppedByUser(error, pageTaskKey(tabId))) {
+      writePageStatus(tabId, { ...STOPPED_STATUS });
+      return;
+    }
     writePageStatus(tabId, {
       state: "error",
       title: "重新生成失败",
@@ -2136,7 +2216,7 @@ async function runMergeSummarize(force = false) {
   let failed = false;
   try {
     const response = await chrome.runtime.sendMessage({ type: "XHS_AI_MERGE_SUMMARIZE", force: Boolean(force) });
-    if (!response?.ok) throw new Error(response?.error || "合并概括未完成。");
+    if (!response?.ok) throw stopError(response, "合并概括未完成。");
     mergeSlot.result = response.result;
     void linkArchiveHistory(response.result?.captureKeys, response.result?.historyId);
     if (mergeSlot.result?.notification?.status === "deferred") {
@@ -2159,7 +2239,9 @@ async function runMergeSummarize(force = false) {
     }
   } catch (error) {
     failed = true;
-    mergeSlot.status = { state: "error", title: "合并概括失败", detail: error?.message || "发生未知错误。", percent: 0 };
+    mergeSlot.status = stoppedByUser(error, "merge")
+      ? { ...STOPPED_STATUS, detail: "已停止这次合并概括，没有生成结果。" }
+      : { state: "error", title: "合并概括失败", detail: error?.message || "发生未知错误。", percent: 0 };
   } finally {
     mergeLinkDirty = false;
     removeTask("merge");
@@ -2471,21 +2553,24 @@ function screenshotRecognitionError(recognized) {
 async function summarizeScreenshotImages(images, writeStatus, sourceUrl, archiveSources = images) {
   const recognized = await chrome.runtime.sendMessage({
     type: "XHS_AI_SCREENSHOT_RECOGNIZE",
+    taskKey: "shot:single",
     images,
     ...(sourceUrl ? { sourceUrl } : {})
   });
-  if (!recognized?.ok || !recognized.payload) throw new Error(screenshotRecognitionError(recognized));
+  if (!recognized?.ok || !recognized.payload) throw stopError({ ...recognized, error: screenshotRecognitionError(recognized) });
+  if (taskStopping("shot:single")) throw stopError({ cancelled: true, error: STOPPED_STATUS.detail });
   shotSlot.capture = recognized.payload;
   startShotArchive(recognized.payload, archiveSources);
   writeStatus({ state: "working", title: "正在撰写概括", detail: "截图证据已就绪，正在生成概括…", percent: 66 });
   const response = await chrome.runtime.sendMessage({
     type: "XHS_AI_SUMMARIZE",
+    taskKey: "shot:single",
     payload: recognized.payload,
     force: false
   });
   if (!response?.ok) {
     void finalizeArchive(recognized.payload, null);
-    throw new Error(response?.error || "概括未完成。");
+    throw stopError(response, "概括未完成。");
   }
   shotSlot.result = response.result;
   void finalizeArchive(recognized.payload, response.result);
@@ -2560,10 +2645,11 @@ async function runPendingShot(pending) {
   try {
     const response = await chrome.runtime.sendMessage({
       type: "XHS_AI_SCREENSHOT_ADD",
+      taskKey,
       images: pending.staged.map((item) => item.dataUrl),
       ...(pending.sentLink ? { sourceUrl: pending.sentLink } : {})
     });
-    if (!response?.ok) throw new Error(screenshotRecognitionError(response));
+    if (!response?.ok) throw stopError({ ...response, error: screenshotRecognitionError(response) });
     if (startShotArchive(response.payload, shotArchiveSources(pending.staged), { fromBasket: true })) {
       void finalizeArchive(response.payload, null);
     }
@@ -2587,6 +2673,15 @@ async function runPendingShot(pending) {
     const linkNote = pending.sentLink ? "，已带上原帖链接" : "";
     showMaterialFeedback(`截图已识别并加入合并，当前共 ${basketItems.length} 条${linkNote}${lateLinkNote}${dateNote}${warningNote}。`);
   } catch (error) {
+    if (stoppedByUser(error, taskKey)) {
+      // 停止后截图放回暂存区，不会白白丢掉；不需要了在暂存区移除即可
+      pendingShots = pendingShots.filter((item) => item !== pending);
+      stagedScreenshots = stagedScreenshots.concat(pending.staged);
+      if (pending.link && !stagedShotLink) stagedShotLink = pending.link;
+      renderStaging();
+      showMaterialFeedback("已停止识别这批截图，截图已放回暂存区。");
+      return;
+    }
     pending.status = "error";
     pending.error = error?.message || "截图识别失败。";
     renderBasket();
@@ -2660,7 +2755,8 @@ async function commitStagedScreenshots(mode) {
     if (givenLink && stagedShotLink === givenLink) stagedShotLink = null;
     renderStaging();
   } catch (error) {
-    writeStatus({ state: "error", title: "截图识别失败", detail: error?.message || "发生未知错误。", percent: 0 });
+    if (stoppedByUser(error, taskKey)) writeStatus({ ...STOPPED_STATUS });
+    else writeStatus({ state: "error", title: "截图识别失败", detail: error?.message || "发生未知错误。", percent: 0 });
   } finally {
     removeTask(taskKey);
     if (focus.kind === "shot") renderFocus();
@@ -3916,6 +4012,11 @@ document.addEventListener?.("visibilitychange", () => {
 elements.taskList.addEventListener("click", (event) => {
   const row = event.target?.closest?.(".task-item");
   if (!row) return;
+  if (event.target?.closest?.(".task-stop")) {
+    event.stopPropagation?.();
+    void stopTask(row.dataset?.key);
+    return;
+  }
   const task = tasks.get(row.dataset?.key);
   if (!task) return;
   if (task.kind === "page" && Number.isInteger(task.tabId)) {

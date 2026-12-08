@@ -42,7 +42,8 @@ const EXTENSION_PAGE_MESSAGES = new Set([
   "XHS_AI_RESOLVE_LINK",
   "XHS_AI_RELINK",
   "XHS_AI_MERGE_SET_LINK",
-  "XHS_AI_MERGE_RERENDER"
+  "XHS_AI_MERGE_RERENDER",
+  "XHS_AI_CANCEL_TASK"
 ]);
 const CONTENT_SCRIPT_MESSAGES = new Set([
   "XHS_EXPORT_PROGRESS",
@@ -53,6 +54,50 @@ const CONTENT_SCRIPT_MESSAGES = new Set([
 ]);
 
 let workflowStateWrite = Promise.resolve();
+
+// —— 停止任务：任务条上的「停止」按任务键中断正在进行的模型调用 ——
+// 键与面板任务条一致：页签任务 `page:<tabId>`、合并 `merge`、截图 `shot:single` / `shot:merge:<id>`。
+// 一个键下可能同时有几个调用（页签任务的图片预识别与文字概括），全部中断。
+const cancellableTasks = new Map();
+
+function beginCancellable(key) {
+  const controller = new AbortController();
+  if (!key) return controller;
+  if (!cancellableTasks.has(key)) cancellableTasks.set(key, new Set());
+  cancellableTasks.get(key).add(controller);
+  return controller;
+}
+
+function endCancellable(key, controller) {
+  const set = key ? cancellableTasks.get(key) : null;
+  if (!set) return;
+  set.delete(controller);
+  if (!set.size) cancellableTasks.delete(key);
+}
+
+function cancelTask(message) {
+  const key = cleanText(message?.key);
+  const set = key ? cancellableTasks.get(key) : null;
+  const count = set ? set.size : 0;
+  if (set) {
+    for (const controller of set) controller.abort();
+    cancellableTasks.delete(key);
+  }
+  return { ok: true, cancelled: count };
+}
+
+async function withCancellable(key, run) {
+  const controller = beginCancellable(key);
+  try {
+    return await run(controller.signal);
+  } finally {
+    endCancellable(key, controller);
+  }
+}
+
+function pageCancelKey(tabId) {
+  return `page:${tabId}`;
+}
 
 const storageAccessReady = typeof chrome.storage.local.setAccessLevel === "function"
   ? chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" })
@@ -316,6 +361,19 @@ async function recordCaptureProgress(message, sender) {
 async function recordWorkflowFailure(message, sender) {
   const tabId = sender?.tab?.id;
   if (!Number.isInteger(tabId)) throw new Error("无法识别发生错误的标签页。");
+  if (message.cancelled) {
+    // 用户在任务条上点了停止：不算失败，也不留结果
+    return updateWorkflowState(tabId, message.pageSessionId, {
+      pageUrl: message.pageUrl || sender.url,
+      noteId: message.noteId || null,
+      noteTitle: message.noteTitle || null,
+      noteTitleFallback: sender?.tab?.title || null,
+      status: "cancelled",
+      result: null,
+      error: null,
+      progress: { state: "cancelled", title: "已停止", detail: "已停止这次概括，没有生成结果。", percent: 0 }
+    });
+  }
   const detail = cleanText(message.error) || "发生未知错误。";
   return updateWorkflowState(tabId, message.pageSessionId, {
     pageUrl: message.pageUrl || sender.url,
@@ -713,7 +771,10 @@ async function prepareVisionPayload(message, sender) {
     chrome.storage.session.get(CACHE_KEY)
   ]);
   const cache = cacheRecord[CACHE_KEY] || {};
-  const prepared = await XhsAi.prepareVision(payload, config, secrets, cache);
+  const prepared = await withCancellable(
+    pageCancelKey(tabId),
+    (signal) => XhsAi.prepareVision(payload, { ...config, signal }, secrets, cache)
+  );
   const latestRecord = await chrome.storage.session.get(CACHE_KEY);
   const mergedCache = { ...(latestRecord[CACHE_KEY] || {}), ...prepared.cache };
   const boundedCache = Object.fromEntries(Object.entries(mergedCache).slice(-MAX_CACHE_ENTRIES));
@@ -739,15 +800,18 @@ async function summarizePayload(payload, force, progressListener = () => {}, pre
     chrome.storage.session.get(CACHE_KEY)
   ]);
   const cache = cacheRecord[CACHE_KEY] || {};
+  const signal = options?.signal || null;
   const result = await XhsAi.summarize(
     payload,
-    config,
+    signal ? { ...config, signal } : config,
     secrets,
     cache,
     progressListener,
     Boolean(force),
     preparedVision
   );
+  // 模型刚好答完时才收到停止：结果作废，不推送、不写历史
+  XhsAi.throwIfCancelled(signal);
   const { cache: updatedCache, ...publicResult } = result;
   let notification = null;
   // 自动化入口（agent-api.js）要求本次不推送时跳过飞书；概括、缓存、历史照常
@@ -833,7 +897,8 @@ async function summarizePagePayload(message, sender) {
   };
 
   try {
-    const response = await summarizePayload(payload, message.force, onProgress, message.preparedVision, {
+    const response = await withCancellable(pageCancelKey(tabId), (signal) => summarizePayload(payload, message.force, onProgress, message.preparedVision, {
+      signal,
       skipNotify: Boolean(globalThis.SHUYE_AGENT_API?.isQuiet?.(tabId)),
       // 本次生成实际用的 givenUrl 之外若还有更新的待补链接，先不推送，等面板补完链接再来。
       // 截图帖文的链接在创建时已确定，不参与延迟推送。
@@ -845,7 +910,7 @@ async function summarizePagePayload(message, sender) {
           pageSessionId,
           givenUrl: cleanText(payload?.source?.givenUrl)
         })
-    });
+    }));
     const notification = response.result.notification;
     const completionDetail = notification?.status === "sent"
       ? "概括已生成，并已推送到飞书。"
@@ -872,6 +937,8 @@ async function summarizePagePayload(message, sender) {
     });
     return response;
   } catch (error) {
+    // 停止由内容脚本统一上报（XHS_AI_WORKFLOW_FAILED 带 cancelled），这里不写成失败
+    if (error?.cancelled) throw error;
     const detail = error?.message || "发生未知错误。";
     await updateWorkflowState(tabId, pageSessionId, {
       pageUrl,
@@ -1091,7 +1158,7 @@ function validateScreenshotSourceUrl(value) {
   return parsed.href;
 }
 
-async function recognizeScreenshots(message) {
+async function recognizeScreenshots(message, options = {}) {
   const images = (Array.isArray(message?.images) ? message.images : [])
     .filter((item) => typeof item === "string" && item.startsWith("data:image/"));
   if (!images.length) throw new Error("请先选择要识别的帖文截图。");
@@ -1107,7 +1174,9 @@ async function recognizeScreenshots(message) {
     throw new Error(`识别截图需要先配置${XhsAi.modelLabel(config, "vision")} API Key，请打开设置填写。`);
   }
 
-  const extraction = await XhsAi.analyzeScreenshots(images, config, visionApiKey);
+  const signal = options.signal || null;
+  const extraction = await XhsAi.analyzeScreenshots(images, signal ? { ...config, signal } : config, visionApiKey);
+  XhsAi.throwIfCancelled(signal);
   const payload = XhsAi.buildScreenshotPayload(extraction, {
     sourceUrl,
     screenshotId: crypto.randomUUID?.() || `shot-${Date.now()}-${Math.random().toString(16).slice(2)}`
@@ -1125,7 +1194,10 @@ async function addScreenshotToBasket(message) {
   if ((await getMergeBasket()).length >= MAX_MERGE_ITEMS) {
     throw new Error(`合并概括最多放 ${MAX_MERGE_ITEMS} 条帖文，请先移除部分条目。`);
   }
-  const recognized = await recognizeScreenshots(message);
+  const recognized = await withCancellable(
+    cleanText(message?.taskKey),
+    (signal) => recognizeScreenshots(message, { signal })
+  );
   const added = await addToMergeBasket(recognized.payload);
   // payload 随响应返回：侧边栏截图存档要用它生成存档键与采集数据文件
   return { ...added, payload: recognized.payload, warnings: recognized.warnings, dateNotice: recognized.dateNotice };
@@ -1142,6 +1214,10 @@ function archiveCaptureKey(payload) {
 }
 
 async function summarizeMergeBasket(message) {
+  return withCancellable("merge", (signal) => summarizeMergeBasketWith(message, signal));
+}
+
+async function summarizeMergeBasketWith(message, signal) {
   const items = await getMergeBasket();
   if (!items.length) throw new Error("合并概括里还没有帖文，请先加入帖文或上传截图。");
   const payloads = items.map((item) => item.payload);
@@ -1156,7 +1232,8 @@ async function summarizeMergeBasket(message) {
     chrome.runtime.sendMessage({ type: "XHS_AI_MERGE_PROGRESS", progress }).catch(() => {});
   };
 
-  const result = await XhsAi.summarizeMerged(payloads, config, secrets, cache, onProgress, Boolean(message?.force));
+  const result = await XhsAi.summarizeMerged(payloads, { ...config, signal }, secrets, cache, onProgress, Boolean(message?.force));
+  XhsAi.throwIfCancelled(signal);
   const { cache: updatedCache, ...publicResult } = result;
   let notification = null;
   if (hasFeishuSettings(config, secrets)) {
@@ -1421,7 +1498,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       task = notifyFeishuResult(message);
       break;
     case "XHS_AI_SUMMARIZE":
-      task = summarizePayload(message.payload, message.force);
+      task = withCancellable(
+        cleanText(message.taskKey),
+        (signal) => summarizePayload(message.payload, message.force, () => {}, null, { signal })
+      );
       break;
     case "XHS_AI_SUMMARIZE_PAGE":
       task = summarizePagePayload(message, sender);
@@ -1451,7 +1531,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       task = addScreenshotToBasket(message);
       break;
     case "XHS_AI_SCREENSHOT_RECOGNIZE":
-      task = recognizeScreenshots(message);
+      task = withCancellable(cleanText(message.taskKey), (signal) => recognizeScreenshots(message, { signal }));
+      break;
+    case "XHS_AI_CANCEL_TASK":
+      task = cancelTask(message);
       break;
     case "XHS_AI_MERGE_SUMMARIZE":
       task = summarizeMergeBasket(message);
@@ -1489,6 +1572,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   Promise.resolve(task)
     .then(sendResponse)
-    .catch((error) => sendResponse({ ok: false, error: error?.message || "操作失败" }));
+    .catch((error) => sendResponse({
+      ok: false,
+      error: error?.message || "操作失败",
+      ...(error?.cancelled ? { cancelled: true } : {})
+    }));
   return true;
 });

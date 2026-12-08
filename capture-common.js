@@ -28,12 +28,29 @@
     return id;
   }
 
+  const CANCELLED_MESSAGE = "任务已停止。";
+
+  function cancelledError() {
+    const error = new Error(CANCELLED_MESSAGE);
+    error.cancelled = true;
+    return error;
+  }
+
   function createCaptureWorkflow({ pageSessionId, getNoteId, getNoteTitle, getDetailReady, runCapture }) {
+    // 侧边栏任务条上点了停止：当前任务在下一次上报进度时抛出，滚动读评论随之停下
+    // （两个平台的采集每滚一步、每读一页评论都会上报进度）。
+    let cancelRequested = false;
+
+    function throwIfCancelled() {
+      if (cancelRequested) throw cancelledError();
+    }
+
     function currentNoteTitle() {
       return typeof getNoteTitle === "function" ? cleanText(getNoteTitle()) : "";
     }
 
     async function sendProgress(title, detail, count) {
+      throwIfCancelled();
       const status = {
         state: "working",
         title,
@@ -85,6 +102,7 @@
         ? await visionPreparationPromise
         : null;
 
+      throwIfCancelled();
       const response = await chrome.runtime.sendMessage({
         type: "XHS_AI_SUMMARIZE_PAGE",
         payload,
@@ -92,6 +110,7 @@
         pageSessionId,
         preparedVision: visionPreparationResponse?.ok ? visionPreparationResponse.preparedVision : null
       });
+      throwIfCancelled();
       if (!response?.ok) throw new Error(response?.error || "概括未完成。");
       return { ok: true, result: response.result, capture: payload };
     }
@@ -102,8 +121,10 @@
       const captured = await runCapture(rawOptions, (visionSeed) => {
         visionPreparationPromise = startVisionPreparation(visionSeed);
       });
+      throwIfCancelled();
       announceArchiveReady(rawOptions, captured.payload);
       if (visionPreparationPromise) await visionPreparationPromise;
+      throwIfCancelled();
 
       const payload = captured.payload;
       const mediaUnit = payload.media.video ? "帧视频画面" : "张图片";
@@ -135,6 +156,7 @@
         noteId: getNoteId(),
         error: detail
       };
+      if (error?.cancelled) failureMessage.cancelled = true;
       const noteTitle = currentNoteTitle();
       if (noteTitle) failureMessage.noteTitle = noteTitle;
       await chrome.runtime.sendMessage(failureMessage).catch(() => {});
@@ -148,6 +170,7 @@
 
     function beginOperation(start) {
       if (activeOperation) return null;
+      cancelRequested = false;
       const operation = start();
       const tracked = operation.finally(() => {
         if (activeOperation === tracked) activeOperation = null;
@@ -170,6 +193,14 @@
           return false;
         }
 
+        if (message?.type === "XHS_CANCEL_CAPTURE") {
+          // 只停正在进行的任务；没有任务时不留标记，免得误伤下一次
+          const running = Boolean(activeOperation);
+          if (running) cancelRequested = true;
+          sendResponse({ ok: true, cancelled: running });
+          return false;
+        }
+
         if (!message || !["XHS_CAPTURE_AND_SUMMARIZE", "XHS_CAPTURE_FOR_MERGE"].includes(message.type)) {
           return undefined;
         }
@@ -185,7 +216,7 @@
           .then(sendResponse)
           .catch(async (error) => {
             await notifyWorkflowFailure(error);
-            sendResponse({ ok: false, error: error?.message || "未知错误" });
+            sendResponse({ ok: false, error: error?.message || "未知错误", cancelled: Boolean(error?.cancelled) });
           });
 
         return true;

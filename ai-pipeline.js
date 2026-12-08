@@ -275,12 +275,28 @@
   }
 
   // 所有调用模型的入口都经这里取配置与密钥，保证共用 / 分开的换算只有一处。
+  // rawConfig.signal（AbortSignal）是任务的停止信号，不属于配置本身：原样挂到生效配置上，
+  // 由各个 callChat 调用带进请求，用户在任务条上点停止时中断正在进行的模型请求。
   function resolveModels(rawConfig, secrets) {
     const config = normalizeConfig(rawConfig);
+    const resolved = validateConfig(effectiveConfig(config));
+    if (rawConfig?.signal) resolved.signal = rawConfig.signal;
     return {
-      config: validateConfig(effectiveConfig(config)),
+      config: resolved,
       secrets: effectiveSecrets(config, secrets)
     };
+  }
+
+  const CANCELLED_MESSAGE = "任务已停止。";
+
+  function cancelledError() {
+    const error = new Error(CANCELLED_MESSAGE);
+    error.cancelled = true;
+    return error;
+  }
+
+  function throwIfCancelled(signal) {
+    if (signal?.aborted) throw cancelledError();
   }
 
   function modelLabel(config, role) {
@@ -342,9 +358,12 @@
     throw new Error("模型响应中没有可读取的内容。");
   }
 
-  async function callChat({ baseUrl, apiKey, model, messages, temperature = 0.1, timeoutMs = 120000 }) {
+  async function callChat({ baseUrl, apiKey, model, messages, temperature = 0.1, timeoutMs = 120000, signal = null }) {
+    throwIfCancelled(signal);
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    const onCancel = () => controller.abort();
+    signal?.addEventListener?.("abort", onCancel, { once: true });
     try {
       const response = await fetch(endpointFor(baseUrl), {
         method: "POST",
@@ -368,10 +387,12 @@
       }
       return extractMessageText(data);
     } catch (error) {
+      if (signal?.aborted) throw cancelledError();
       if (error?.name === "AbortError") throw new Error("模型响应超时，请稍后重试。");
       throw error;
     } finally {
       clearTimeout(timeout);
+      signal?.removeEventListener?.("abort", onCancel);
     }
   }
 
@@ -461,6 +482,7 @@
     const prompts = resolvePrompts(config);
     const content = [];
     for (let offset = 0; offset < images.length; offset += 1) {
+      throwIfCancelled(config.signal);
       const dataUrl = await imageToDataUrl(images[offset]);
       content.push({
         type: "text",
@@ -476,6 +498,7 @@
       text: XhsPrompts.visionBatchInstruction(startIndex + 1, startIndex + images.length)
     });
     const raw = await callChat({
+      signal: config.signal,
       baseUrl: config.vision.baseUrl,
       apiKey,
       model: config.vision.model,
@@ -626,6 +649,7 @@
     });
     content.push({ type: "text", text: XhsPrompts.screenshotInstruction(dataUrls.length) });
     const raw = await callChat({
+      signal: config.signal,
       baseUrl: config.vision.baseUrl,
       apiKey,
       model: config.vision.model,
@@ -720,6 +744,7 @@
     const evidence = buildEvidence(payload, vision, config);
     const prompts = resolvePrompts(config);
     const raw = await callChat({
+      signal: config.signal,
       baseUrl: config.text.baseUrl,
       apiKey,
       model: config.text.model,
@@ -953,6 +978,7 @@
     const evidence = buildMergedEvidence(payloads, visions, config);
     const prompts = resolvePrompts(config);
     const raw = await callChat({
+      signal: config.signal,
       baseUrl: config.text.baseUrl,
       apiKey,
       model: config.text.model,
@@ -1240,6 +1266,9 @@
     buildEvidence,
     renderMergedSummary,
     renderMergedSourceSuffix,
-    summarizeMerged
+    summarizeMerged,
+    CANCELLED_MESSAGE,
+    cancelledError,
+    throwIfCancelled
   };
 })();
