@@ -3451,6 +3451,10 @@ function closeLiveCapture(live) {
 
 function failLiveCapture(live, error) {
   closeLiveCapture(live);
+  if (archiveState.capturing?.key === live.key) {
+    archiveState.capturing = null;
+    renderArchiveBanner();
+  }
   live.resolveDone({ files: live.files.slice(), warnings: live.warnings, error: error?.message || "截图失败。" });
 }
 
@@ -3537,6 +3541,8 @@ function queueArchiveScreens(job) {
 }
 
 function setArchiveCapturing(job, text) {
+  // 已停止或已结束的截图会话不再点亮提示条：停止时正在截的那一屏回调可能晚到
+  if (job.stopped || job.closed) return;
   archiveState.capturing = { key: job.key, text };
   job.detail = text;
   renderArchiveBanner();
