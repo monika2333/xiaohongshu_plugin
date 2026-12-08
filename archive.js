@@ -130,18 +130,38 @@
     return { width, height, parts };
   }
 
-  // 边加载边截的一帧是否还能用：截图时位于这一帧底边以上的锚点（评论区顶部、各条评论顶部），
-  // 到最后都必须原地不动。上方内容变高（图片晚加载等）会让它们整体下移，这一帧就作废、改为补截。
-  function frameStillValid(frame, finalAnchors, tolerance = 1.5) {
+  // 边加载边截的一帧还能不能用、要挪多少：看截图时这一帧里看得见的锚点（评论区顶部、各条评论顶部），
+  // 再加上帧顶上方最近的一个锚点（它到帧里第一个锚点之间的内容也在画面里）。这些锚点到最后若整体平移了同一个距离
+  // （上方图片晚加载、楼上评论变高等），画面内容本身没变，只是位置挪了，返回这个位移，按新位置复用；
+  // 平移距离不一致（帧里有内容变高）或截图时可见的评论不见了，返回 null，这一帧作废、改为补截。
+  // 帧底边以下的锚点与这一帧无关。旧版只要上方任何地方挪动就整帧作废，楼上一变高后面每一帧都得补截。
+  function frameOffset(frame, finalAnchors, tolerance = 1.5) {
+    const top = frame.scrollTop;
     const bottom = frame.scrollTop + frame.rect.height;
-    const checks = [];
-    if (frame.anchors?.box != null) checks.push([frame.anchors.box, finalAnchors?.box]);
-    (frame.anchors?.items || []).forEach((y, index) => checks.push([y, finalAnchors?.items?.[index]]));
-    for (const [captured, final] of checks) {
+    const pairs = [];
+    if (frame.anchors?.box != null) pairs.push([frame.anchors.box, finalAnchors?.box]);
+    (frame.anchors?.items || []).forEach((y, index) => pairs.push([y, finalAnchors?.items?.[index]]));
+    let above = null;
+    const relevant = [];
+    for (const pair of pairs) {
+      const captured = pair[0];
       if (captured > bottom + 1) continue;
-      if (final == null || Math.abs(final - captured) > tolerance) return false;
+      if (captured < top) {
+        if (!above || captured > above[0]) above = pair;
+        continue;
+      }
+      relevant.push(pair);
     }
-    return true;
+    if (above) relevant.push(above);
+    if (!relevant.length) return 0;
+    let delta = null;
+    for (const [captured, final] of relevant) {
+      if (final == null) return null;
+      const shift = final - captured;
+      if (delta == null) delta = shift;
+      else if (Math.abs(shift - delta) > tolerance) return null;
+    }
+    return Math.abs(delta) <= tolerance ? 0 : delta;
   }
 
   // 用已有的帧覆盖 [startY, endY]：每一段取能看到该位置、且往下看得最远的那一帧；
@@ -1018,7 +1038,15 @@
     if (range.endY - range.startY < 4) return { segments: [], warnings: ["该帖没有可截取的评论。"], topUp: 0, reused: 0 };
     const final = await inPage(tabId, pageMeasure, ["xhs", null]);
     if (!final || final.error) throw new Error(final?.error || "无法测量页面");
-    const valid = (frames || []).filter((frame) => frameStillValid(frame, final.anchors));
+    // 整体平移过的帧按新位置复用（只改 scrollTop，画面不动），内容变过的帧丢掉
+    const valid = [];
+    let shifted = 0;
+    for (const frame of frames || []) {
+      const delta = frameOffset(frame, final.anchors);
+      if (delta == null) continue;
+      if (delta) shifted += 1;
+      valid.push(delta ? { ...frame, scrollTop: frame.scrollTop + delta } : frame);
+    }
     const plan = planCoverage(valid, range.startY, range.endY);
     const segments = plan.segments.map((segment) => {
       const frame = valid[segment.index];
@@ -1041,7 +1069,7 @@
       if (long.endY < gap.to - 0.5) warnings.push("评论区有一段没有截到。");
     }
     segments.sort((a, b) => a.from - b.from);
-    return { segments, warnings, topUp, reused: plan.segments.length };
+    return { segments, warnings, topUp, reused: plan.segments.length, shifted };
   }
 
   async function composeCommentFiles(segments) {
@@ -1120,7 +1148,7 @@
     planComposite,
     foldersToRelease,
     entriesForHistory,
-    frameStillValid,
+    frameOffset,
     planCoverage,
     isSupported,
     getSettings,

@@ -582,14 +582,22 @@ async function settle(rounds = 20) {
   {
     const { Archive } = loadArchive({});
     const rect = { left: 600, top: 80, width: 400, height: 700 };
-    // 截图后上方没变：有效；截图时可见的评论在最后下移了 50px：作废；截图时还没出现的评论不影响
+    // 截图后没变：位移 0；帧里的评论间距变了：作废；截图时还没出现、或位于帧下方的评论不影响
     const frame = { scrollTop: 800, rect, anchors: { box: 900, items: [1000, 1300, 1600] } };
-    assert.equal(Archive.frameStillValid(frame, { box: 900, items: [1000, 1300, 1600, 1900] }), true);
-    assert.equal(Archive.frameStillValid(frame, { box: 900, items: [1000, 1350, 1650] }), false);
-    assert.equal(Archive.frameStillValid({ ...frame, anchors: { box: 900, items: [1000, 1300, 2600] } }, { box: 900, items: [1000, 1300, 2700] }), true,
+    assert.equal(Archive.frameOffset(frame, { box: 900, items: [1000, 1300, 1600, 1900] }), 0);
+    assert.equal(Archive.frameOffset(frame, { box: 900, items: [1000, 1350, 1650] }), null);
+    assert.equal(Archive.frameOffset({ ...frame, anchors: { box: 900, items: [1000, 1300, 2600] } }, { box: 900, items: [1000, 1300, 2700] }), 0,
       "截图时位于这一帧下方的评论移动不影响这一帧");
-    assert.equal(Archive.frameStillValid(frame, { box: 950, items: [1050, 1350, 1650] }), false, "评论区整体下移，这一帧作废");
-    assert.equal(Archive.frameStillValid(frame, { box: 900, items: [1000] }), false, "截图时可见的评论消失了，这一帧作废");
+    assert.equal(Archive.frameOffset(frame, { box: 950, items: [1050, 1350, 1650] }), 50, "评论区整体下移：画面没变，按新位置复用");
+    assert.equal(Archive.frameOffset(frame, { box: 900, items: [1000] }), null, "截图时可见的评论消失了，这一帧作废");
+    assert.equal(Archive.frameOffset(frame, { box: 901, items: [1001, 1300.5] }), 0, "1.5px 以内的抖动视为没动");
+    // 帧顶上方的评论变高把这一帧整体推下去：只要帧里和帧顶上方最近的锚点一起平移，就复用
+    const lower = { scrollTop: 1400, rect, anchors: { box: 900, items: [1000, 1300, 1600, 1900] } };
+    assert.equal(Archive.frameOffset(lower, { box: 900, items: [1030, 1330, 1630, 1930] }), 30, "楼上评论变高，后面的帧不再作废");
+    assert.equal(Archive.frameOffset(lower, { box: 900, items: [1000, 1300, 1630, 1930] }), null,
+      "横跨帧顶的那条评论自己变高了，帧里画面已不对，作废");
+    assert.equal(Archive.frameOffset({ scrollTop: 0, rect, anchors: { box: 900, items: [] } }, { box: 960, items: [] }), 0,
+      "截图时还看不到评论区的帧不受评论区移动影响");
 
     const plan = Archive.planCoverage([
       { scrollTop: 800, rect, inset: 0, bottomInset: 0 },
@@ -651,6 +659,21 @@ async function settle(rounds = 20) {
     const allValid = await Archive.liveFinish(7, [frames[0], { ...frames[1], anchors: { box: 900, items: [1000, 1300, 1650] } }, frames[2]], 50);
     assert.equal(allValid.topUp, 0);
     assert.equal(captures, 0);
+
+    // 评论区在截完后整体下移 50px（例如帖文配图晚加载）：三帧都按新位置复用，一屏都不补
+    captures = 0;
+    const shiftedFrames = [
+      { ...frames[0], anchors: { box: 850, items: [950, 1250] } },
+      { ...frames[1], anchors: { box: 850, items: [950, 1250, 1600] } },
+      { ...frames[2], anchors: { box: 850, items: [950, 1250, 1600, 2000] } }
+    ];
+    const shifted = await Archive.liveFinish(7, shiftedFrames, 50);
+    assert.equal(shifted.topUp, 0, "整体平移不该触发补截");
+    assert.equal(shifted.shifted, 3);
+    assert.equal(captures, 0);
+    deepEqual(shifted.segments.map((segment) => [segment.dataUrl, segment.from, segment.to, segment.scrollTop]), [
+      ["A", 900, 1550, 850], ["B", 1550, 2124, 1424], ["C", 2124, 2600, 1998]
+    ]);
   }
 
   // —— 写文件、重名、删除与索引 ——
