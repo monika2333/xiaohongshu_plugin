@@ -653,6 +653,46 @@ function captureFromDelayedPage(detailRoot, timing = {}, archiveRespond = null, 
     assert.equal(mask.scrollTop, 0, "结束后恢复外层滚动位置");
   }
 
+  // 9) 直接粘贴链接打开：帖文是盖在推荐流上的弹层，评论还没撑开 .note-scroller；
+  //    弹层外的容器和页面都因推荐流而可滚，但滚它们帖文不动——只能滚 .note-scroller，不能滚背景
+  for (const variant of ["fixed-mask", "page-feed"]) {
+    const overlayRoot = createDelayedDetailRoot({ commentCount: 1 });
+    const note = overlayRoot.querySelector(".note-scroller");
+    const startedAt = Date.now();
+    const auto = { overflowY: "auto", position: "static" };
+    const feedWrap = { scrollTop: 0, scrollHeight: 6000, clientHeight: 800, dispatchEvent() {}, style: auto };
+    const mask = { parentElement: feedWrap, style: { overflowY: "visible", position: variant === "fixed-mask" ? "fixed" : "absolute" } };
+    const body = {};
+    feedWrap.parentElement = body;
+    const page = { scrollTop: 0, scrollHeight: 6000, clientHeight: 800, dispatchEvent() {} };
+    Object.assign(note, { parentElement: mask, style: auto, clientHeight: 700, getBoundingClientRect: () => ({ top: 80 }) });
+    // 评论接口返回前 .note-scroller 内容不超出，之后才撑开
+    Object.defineProperty(note, "scrollHeight", { get: () => (Date.now() - startedAt > 150 ? 2400 : 700) });
+    let maxNoteScroll = 0;
+    let backgroundScrolled = false;
+    const commentParent = { querySelector: () => ({ id: "overlay", querySelector: () => null }), querySelectorAll: () => [] };
+    overlayRoot.querySelectorAll = (selector) => {
+      if (selector !== ".parent-comment") return [];
+      maxNoteScroll = Math.max(maxNoteScroll, note.scrollTop);
+      if (feedWrap.scrollTop > 0 || page.scrollTop > 0) backgroundScrolled = true;
+      return Array.from({ length: maxNoteScroll > 0 ? 3 : 1 }, () => commentParent);
+    };
+    const run = await captureFromDelayedPage(overlayRoot, { scrollWaitMs: 20 }, null, {
+      getComputedStyle: (element) => element.style || { overflowY: "visible", position: "static" },
+      document: {
+        title: "清华听涛园食堂异物 - 小红书",
+        body,
+        documentElement: {},
+        scrollingElement: page,
+        querySelector: (selector) => selector === "#noteContainer" ? overlayRoot : null
+      }
+    }).run({ limit: 3 });
+    assert.equal(run.response.ok, true);
+    assert.equal(run.response.payload.commentExport.extractedTopLevelCount, 3, `${variant}: 应滚 .note-scroller 加载出更多评论`);
+    assert.equal(backgroundScrolled, false, `${variant}: 不应滚动背后的推荐流`);
+    assert.equal(note.scrollTop, 0, `${variant}: 结束后恢复帖文滚动位置`);
+  }
+
   // 7) 未开启存档：不发任何截图请求
   const plainRun = await captureFromDelayedPage(createDelayedDetailRoot({ commentsDelayMs: 300 }), { scrollWaitMs: 30 }).run();
   assert.equal(plainRun.archiveMessages.length, 0);

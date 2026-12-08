@@ -588,32 +588,48 @@
 
   // 真正在滚的区域：宽窗口下是 .note-scroller 自己；窗口变窄、帖文改成上下排列后，.note-scroller 不再滚动，
   // 滚的是外层容器或整个页面——只滚 .note-scroller 会以为「到底了」，评论只加载出第一页。
-  // 取自身或祖先中第一个设了滚动且内容超出的；都没有时，帖文不在固定定位的弹层里就用页面；
-  // 再不然退回第一个设了滚动的。与 archive.js 页面函数里的 resolveXhs 保持一致。
+  // 取自身或祖先中第一个设了滚动、内容超出、且滚它帖文真的会动的；遇到固定定位的弹层就不再往外找
+  // （弹层外面是背后的推荐流，滚它只会滚背景）；都没有时，页面滚动能带动帖文才用页面；
+  // 再不然退回第一个设了滚动的。直接粘贴链接打开时帖文是盖在推荐流上的弹层，评论还没撑开 .note-scroller，
+  // 旧逻辑会选中页面或外层容器去滚背景。与 archive.js 页面函数里的 resolveXhs 保持一致。
   function resolveCommentScroller(note) {
     if (!note || typeof getComputedStyle !== "function") return note;
     const page = document.scrollingElement || document.documentElement;
     const styled = (element) => /(auto|scroll|overlay)/.test(getComputedStyle(element).overflowY);
     const overflowing = (element) => element.scrollHeight > element.clientHeight + 4;
+    // 试滚几像素看帖文在屏幕上是否跟着动，随即复原；帖文不动说明滚的是背景
+    const movesNote = (element) => {
+      if (typeof note.getBoundingClientRect !== "function") return true;
+      const original = element.scrollTop;
+      const max = Math.max(0, element.scrollHeight - element.clientHeight);
+      const before = note.getBoundingClientRect().top;
+      element.scrollTop = original < max ? Math.min(max, original + 8) : Math.max(0, original - 8);
+      const moved = element.scrollTop !== original && Math.abs(note.getBoundingClientRect().top - before) > 0.5;
+      element.scrollTop = original;
+      return moved;
+    };
     let firstStyled = null;
     let insideFixed = false;
     for (let node = note; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
       if (styled(node)) {
-        if (overflowing(node)) return node;
+        if (overflowing(node) && (node === note || movesNote(node))) return node;
         firstStyled = firstStyled || node;
       }
-      if (getComputedStyle(node).position === "fixed") insideFixed = true;
+      if (getComputedStyle(node).position === "fixed") {
+        insideFixed = true;
+        break;
+      }
     }
-    if (!insideFixed && page && overflowing(page)) return page;
+    if (!insideFixed && page && overflowing(page) && movesNote(page)) return page;
     return firstStyled || note;
   }
 
   async function loadTopLevelComments(root, limit, archiveFrames = null) {
     const note = await waitForCommentScroller(root, TIMING.commentAreaWaitMs);
     if (!note) return { loaded: 0, reason: "comment_scroller_missing" };
-    const scroller = resolveCommentScroller(note);
-
-    const originalScrollTop = scroller.scrollTop;
+    let scroller = resolveCommentScroller(note);
+    // 评论陆续加载后真正的滚动区域可能才出现，到底时重新判断；换过的容器结束后都要恢复原位
+    const originalScrollTops = new Map([[scroller, scroller.scrollTop]]);
     // 一条评论都没出现过时不急着判「到底了」：新开的页签里评论接口可能还没返回
     const zeroCommentDeadline = Date.now() + TIMING.commentAreaWaitMs;
     let stableRounds = 0;
@@ -644,6 +660,15 @@
         if (archiveFrames) await archiveFrames.frame();
 
         const atBottom = maxScrollTop - scroller.scrollTop < 8;
+        if (atBottom) {
+          const next = resolveCommentScroller(note);
+          if (next !== scroller) {
+            if (!originalScrollTops.has(next)) originalScrollTops.set(next, next.scrollTop);
+            scroller = next;
+            stableRounds = 0;
+            continue;
+          }
+        }
         if (atBottom && stableRounds >= 4) {
           if (lastCount === 0 && Date.now() < zeroCommentDeadline) continue;
           reason = lastCount === 0 ? "comment_load_timeout" : "page_exhausted";
@@ -656,8 +681,10 @@
       return { loaded, reason };
     } finally {
       if (archiveFrames) await archiveFrames.end();
-      scroller.scrollTop = originalScrollTop;
-      scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+      for (const [element, top] of originalScrollTops) {
+        element.scrollTop = top;
+        element.dispatchEvent(new Event("scroll", { bubbles: true }));
+      }
     }
   }
 

@@ -436,16 +436,31 @@
       const page = document.scrollingElement || document.documentElement;
       const styled = (element) => /(auto|scroll|overlay)/.test(getComputedStyle(element).overflowY);
       const overflowing = (element) => element.scrollHeight > element.clientHeight + 4;
+      // 试滚几像素看帖文是否跟着动（不动说明滚的是背后的推荐流），随即复原；与 content-script.js 的 resolveCommentScroller 一致
+      const movesNote = (element) => {
+        if (typeof note.getBoundingClientRect !== "function") return true;
+        const original = element.scrollTop;
+        const max = Math.max(0, element.scrollHeight - element.clientHeight);
+        const before = note.getBoundingClientRect().top;
+        element.scrollTop = original < max ? Math.min(max, original + 8) : Math.max(0, original - 8);
+        const moved = element.scrollTop !== original && Math.abs(note.getBoundingClientRect().top - before) > 0.5;
+        element.scrollTop = original;
+        return moved;
+      };
       let firstStyled = null;
       let insideFixed = false;
       for (let node = note; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
         if (styled(node)) {
-          if (overflowing(node)) return { note, scroller: node, isPage: false };
+          if (overflowing(node) && (node === note || movesNote(node))) return { note, scroller: node, isPage: false };
           firstStyled = firstStyled || node;
         }
-        if (getComputedStyle(node).position === "fixed") insideFixed = true;
+        // 固定定位的弹层之外是背景，不再往外找
+        if (getComputedStyle(node).position === "fixed") {
+          insideFixed = true;
+          break;
+        }
       }
-      if (!insideFixed && page && overflowing(page)) return { note, scroller: page, isPage: true };
+      if (!insideFixed && page && overflowing(page) && movesNote(page)) return { note, scroller: page, isPage: true };
       return { note, scroller: firstStyled || note, isPage: false };
     };
     // 截取区域：横向取帖文那一栏，纵向取滚动区域在屏幕上看得见的部分；originTop 是滚动内容坐标 0 在屏幕上的位置
@@ -618,16 +633,31 @@
       const page = document.scrollingElement || document.documentElement;
       const styled = (element) => /(auto|scroll|overlay)/.test(getComputedStyle(element).overflowY);
       const overflowing = (element) => element.scrollHeight > element.clientHeight + 4;
+      // 试滚几像素看帖文是否跟着动（不动说明滚的是背后的推荐流），随即复原；与 content-script.js 的 resolveCommentScroller 一致
+      const movesNote = (element) => {
+        if (typeof note.getBoundingClientRect !== "function") return true;
+        const original = element.scrollTop;
+        const max = Math.max(0, element.scrollHeight - element.clientHeight);
+        const before = note.getBoundingClientRect().top;
+        element.scrollTop = original < max ? Math.min(max, original + 8) : Math.max(0, original - 8);
+        const moved = element.scrollTop !== original && Math.abs(note.getBoundingClientRect().top - before) > 0.5;
+        element.scrollTop = original;
+        return moved;
+      };
       let firstStyled = null;
       let insideFixed = false;
       for (let node = note; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
         if (styled(node)) {
-          if (overflowing(node)) return { note, scroller: node, isPage: false };
+          if (overflowing(node) && (node === note || movesNote(node))) return { note, scroller: node, isPage: false };
           firstStyled = firstStyled || node;
         }
-        if (getComputedStyle(node).position === "fixed") insideFixed = true;
+        // 固定定位的弹层之外是背景，不再往外找
+        if (getComputedStyle(node).position === "fixed") {
+          insideFixed = true;
+          break;
+        }
       }
-      if (!insideFixed && page && overflowing(page)) return { note, scroller: page, isPage: true };
+      if (!insideFixed && page && overflowing(page) && movesNote(page)) return { note, scroller: page, isPage: true };
       return { note, scroller: firstStyled || note, isPage: false };
     };
     // 截取区域：横向取帖文那一栏，纵向取滚动区域在屏幕上看得见的部分；originTop 是滚动内容坐标 0 在屏幕上的位置
@@ -679,16 +709,31 @@
       const page = document.scrollingElement || document.documentElement;
       const styled = (element) => /(auto|scroll|overlay)/.test(getComputedStyle(element).overflowY);
       const overflowing = (element) => element.scrollHeight > element.clientHeight + 4;
+      // 试滚几像素看帖文是否跟着动（不动说明滚的是背后的推荐流），随即复原；与 content-script.js 的 resolveCommentScroller 一致
+      const movesNote = (element) => {
+        if (typeof note.getBoundingClientRect !== "function") return true;
+        const original = element.scrollTop;
+        const max = Math.max(0, element.scrollHeight - element.clientHeight);
+        const before = note.getBoundingClientRect().top;
+        element.scrollTop = original < max ? Math.min(max, original + 8) : Math.max(0, original - 8);
+        const moved = element.scrollTop !== original && Math.abs(note.getBoundingClientRect().top - before) > 0.5;
+        element.scrollTop = original;
+        return moved;
+      };
       let firstStyled = null;
       let insideFixed = false;
       for (let node = note; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
         if (styled(node)) {
-          if (overflowing(node)) return { note, scroller: node, isPage: false };
+          if (overflowing(node) && (node === note || movesNote(node))) return { note, scroller: node, isPage: false };
           firstStyled = firstStyled || node;
         }
-        if (getComputedStyle(node).position === "fixed") insideFixed = true;
+        // 固定定位的弹层之外是背景，不再往外找
+        if (getComputedStyle(node).position === "fixed") {
+          insideFixed = true;
+          break;
+        }
       }
-      if (!insideFixed && page && overflowing(page)) return { note, scroller: page, isPage: true };
+      if (!insideFixed && page && overflowing(page) && movesNote(page)) return { note, scroller: page, isPage: true };
       return { note, scroller: firstStyled || note, isPage: false };
     };
     // 截取区域：横向取帖文那一栏，纵向取滚动区域在屏幕上看得见的部分；originTop 是滚动内容坐标 0 在屏幕上的位置
@@ -743,16 +788,31 @@
       const page = document.scrollingElement || document.documentElement;
       const styled = (element) => /(auto|scroll|overlay)/.test(getComputedStyle(element).overflowY);
       const overflowing = (element) => element.scrollHeight > element.clientHeight + 4;
+      // 试滚几像素看帖文是否跟着动（不动说明滚的是背后的推荐流），随即复原；与 content-script.js 的 resolveCommentScroller 一致
+      const movesNote = (element) => {
+        if (typeof note.getBoundingClientRect !== "function") return true;
+        const original = element.scrollTop;
+        const max = Math.max(0, element.scrollHeight - element.clientHeight);
+        const before = note.getBoundingClientRect().top;
+        element.scrollTop = original < max ? Math.min(max, original + 8) : Math.max(0, original - 8);
+        const moved = element.scrollTop !== original && Math.abs(note.getBoundingClientRect().top - before) > 0.5;
+        element.scrollTop = original;
+        return moved;
+      };
       let firstStyled = null;
       let insideFixed = false;
       for (let node = note; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
         if (styled(node)) {
-          if (overflowing(node)) return { note, scroller: node, isPage: false };
+          if (overflowing(node) && (node === note || movesNote(node))) return { note, scroller: node, isPage: false };
           firstStyled = firstStyled || node;
         }
-        if (getComputedStyle(node).position === "fixed") insideFixed = true;
+        // 固定定位的弹层之外是背景，不再往外找
+        if (getComputedStyle(node).position === "fixed") {
+          insideFixed = true;
+          break;
+        }
       }
-      if (!insideFixed && page && overflowing(page)) return { note, scroller: page, isPage: true };
+      if (!insideFixed && page && overflowing(page) && movesNote(page)) return { note, scroller: page, isPage: true };
       return { note, scroller: firstStyled || note, isPage: false };
     };
     // 截取区域：横向取帖文那一栏，纵向取滚动区域在屏幕上看得见的部分；originTop 是滚动内容坐标 0 在屏幕上的位置
