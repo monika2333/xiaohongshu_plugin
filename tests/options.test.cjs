@@ -253,6 +253,103 @@ async function runSharedModeScenario() {
   assert.equal(els["#switch-to-split-button"].hidden, true);
 }
 
+// —— 截图存档设置：开启但没选文件夹要醒目提醒；选了文件夹显示用户记下的完整路径 ——
+async function runArchiveScenario() {
+  const archiveIds = [
+    "#archive-enabled", "#archive-folder-button", "#archive-folder-status",
+    "#archive-folder-missing", "#archive-folder-path", "#archive-status"
+  ];
+  const els = Object.fromEntries(
+    [...ids, ...promptSelectors, ...archiveIds].map((selector) => [
+      selector,
+      createElement(
+        selector.startsWith("[data-prompt-badge=") || initiallyHidden.has(selector) ? { hidden: true } : {}
+      )
+    ])
+  );
+  els["#archive-folder-missing"].hidden = true;
+  const store = {};
+  let root = null;
+  let pickerResult = null;
+  const ctx = {
+    chrome: {
+      permissions: { request: async () => true },
+      runtime: { sendMessage: async () => ({ ok: true, config: {}, secrets: {} }) },
+      storage: {
+        local: {
+          get: async (key) => ({ [key]: store[key] }),
+          set: async (items) => Object.assign(store, items)
+        }
+      }
+    },
+    document: {
+      querySelector(selector) {
+        if (selector === 'input[name="feishu-mode"]:checked') return createElement({ value: "webhook", checked: true });
+        if (selector.startsWith('input[name="feishu-mode"]')) return createElement();
+        return els[selector] || null;
+      },
+      querySelectorAll: () => []
+    },
+    showDirectoryPicker: async () => pickerResult,
+    URL, Promise, console,
+    confirm: () => true,
+    setInterval: () => 1,
+    clearInterval: () => {}
+  };
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "prompts.js"), "utf8"), ctx, { filename: "prompts.js" });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "archive.js"), "utf8"), ctx, { filename: "archive.js" });
+  ctx.XhsArchive = {
+    ...ctx.XhsArchive,
+    hasCapturePermission: async () => true,
+    requestCapturePermission: async () => true,
+    getRootHandle: async () => root,
+    setRootHandle: async (handle) => { root = handle; },
+    permissionState: async (handle) => (handle ? "granted" : "none")
+  };
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "options.js"), "utf8"), ctx, { filename: "options.js" });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  await settle();
+  assert.equal(els["#archive-folder-missing"].hidden, true, "存档没开时不提醒");
+  assert.equal(els["#archive-folder-path"].disabled, true, "没选文件夹时路径框不可填");
+
+  // 开启存档、还没选文件夹：醒目提醒 + 状态标红
+  els["#archive-enabled"].checked = true;
+  await els["#archive-enabled"].listeners.change();
+  assert.equal(els["#archive-folder-missing"].hidden, false);
+  assert.equal(els["#archive-folder-status"].dataset.state, "error");
+  assert.match(els["#archive-status"].textContent, /还没有选择存放文件夹/);
+
+  // 选了文件夹：提醒消失，提示去记完整路径
+  pickerResult = { name: "小红书帖文存档" };
+  await els["#archive-folder-button"].listeners.click();
+  assert.equal(els["#archive-folder-missing"].hidden, true);
+  assert.equal(els["#archive-folder-path"].disabled, false);
+  assert.match(els["#archive-status"].textContent, /完整路径粘贴/);
+  assert.match(els["#archive-folder-status"].textContent, /存放在「小红书帖文存档」（完整路径未记录/);
+
+  // 粘贴对不上的路径：不保存并提示
+  els["#archive-folder-path"].value = "D:\\别的文件夹";
+  els["#archive-folder-path"].listeners.change();
+  await settle(); await settle();
+  assert.equal(els["#archive-folder-path"].dataset.state, "error");
+  assert.equal((await ctx.XhsArchive.getSettings()).folderPath, "");
+
+  // 粘贴正确的路径（带引号、末尾斜杠）：整理后保存，状态里显示完整路径
+  els["#archive-folder-path"].value = '"D:\\舆情存档\\小红书帖文存档\\"';
+  els["#archive-folder-path"].listeners.change();
+  await settle(); await settle(); await settle();
+  assert.equal((await ctx.XhsArchive.getSettings()).folderPath, "D:\\舆情存档\\小红书帖文存档");
+  assert.equal(els["#archive-folder-status"].textContent, "存放在「D:\\舆情存档\\小红书帖文存档」");
+  assert.equal(els["#archive-folder-path"].value, "D:\\舆情存档\\小红书帖文存档");
+
+  // 换成另一个文件夹：旧路径对不上就清掉
+  pickerResult = { name: "新存档" };
+  await els["#archive-folder-button"].listeners.click();
+  assert.equal((await ctx.XhsArchive.getSettings()).folderPath, "");
+  assert.match(els["#archive-folder-status"].textContent, /存放在「新存档」（完整路径未记录/);
+}
+
 (async () => {
   assert.match(optionsHtml, /https:\/\/platform\.deepseek\.com\/api_keys/);
   assert.match(optionsHtml, /https:\/\/open\.feishu\.cn\/document\/feishu-cards\/quick-start\/send-message-cards-with-custom-bot/);
@@ -365,6 +462,7 @@ async function runSharedModeScenario() {
   assert.equal(messages.filter((message) => message.type === "XHS_AI_TEST_PROVIDER").pop().provider, "text");
 
   await runSharedModeScenario();
+  await runArchiveScenario();
 
   process.stdout.write("options settings and Feishu test routing tests passed\n");
 })().catch((error) => {

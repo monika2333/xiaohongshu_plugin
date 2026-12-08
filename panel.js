@@ -3207,8 +3207,14 @@ async function refreshArchiveSettings() {
   renderArchiveStatus();
 }
 
+// 开启了存档却没选文件夹：提取前就提醒，不要等截完才发现没处写
+const ARCHIVE_HINT_TEXT = "已开启截图存档：提取时请停留在帖文页签，截图完成前不要切换。";
+const ARCHIVE_NO_FOLDER_TEXT = "已开启截图存档，但还没有选择存放文件夹，截图将无处保存。请先到设置页「截图存档」里选择文件夹。";
+
 function renderArchiveHint() {
-  if (elements.archiveHint) elements.archiveHint.hidden = !archiveState.enabled;
+  if (!elements.archiveHint) return;
+  elements.archiveHint.hidden = !archiveState.enabled;
+  elements.archiveHint.textContent = archiveState.enabled && !archiveState.root ? ARCHIVE_NO_FOLDER_TEXT : ARCHIVE_HINT_TEXT;
 }
 
 // 文件夹授权要在用户点击的那一刻申请：浏览器重启后第一次存档时会弹一次「允许」

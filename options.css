@@ -415,6 +415,9 @@ input:focus {
 
 .archive-body .card-actions { grid-column: auto; margin-top: 0; }
 .archive-body .field-help { margin: 0; }
+.archive-path-field { display: block; min-width: 0; }
+.archive-path-field input[data-state="error"] { border-color: var(--red-dark); }
+#archive-folder-status { word-break: break-all; }
 
 .archive-warning {
   margin: 0;

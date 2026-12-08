@@ -209,7 +209,24 @@
   async function getSettings() {
     const stored = await chrome.storage.local.get(SETTINGS_KEY);
     const value = stored?.[SETTINGS_KEY] || {};
-    return { enabled: Boolean(value.enabled), folderName: value.folderName || "" };
+    return {
+      enabled: Boolean(value.enabled),
+      folderName: value.folderName || "",
+      folderPath: value.folderPath || ""
+    };
+  }
+
+  // 浏览器（File System Access）只给插件文件夹名，不给完整路径。完整路径由用户自己粘贴记录，
+  // 这里只做整理和核对：去掉两端引号和末尾斜杠，末级文件夹名要与选定的文件夹一致，防止记错。
+  function checkFolderPath(rawPath, name) {
+    const path = String(rawPath || "").trim().replace(/^["'“”]+|["'“”]+$/g, "").trim();
+    if (!path) return { path: "", ok: false, reason: "empty" };
+    const trimmed = /^[A-Za-z]:[\\/]?$/.test(path) || path === "/" ? path : path.replace(/[\\/]+$/, "");
+    const last = trimmed.split(/[\\/]/).filter(Boolean).pop() || "";
+    if (name && last.toLowerCase() !== String(name).toLowerCase()) {
+      return { path: trimmed, ok: false, reason: "mismatch" };
+    }
+    return { path: trimmed, ok: true, reason: "" };
   }
 
   async function setSettings(patch) {
@@ -1108,6 +1125,7 @@
     isSupported,
     getSettings,
     setSettings,
+    checkFolderPath,
     getRootHandle,
     setRootHandle,
     permissionState,

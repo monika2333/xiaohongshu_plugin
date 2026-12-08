@@ -181,11 +181,16 @@
               </span>
             </label>
             <p class="archive-warning">截图期间请停留在帖文页签，不要切换。插件发现页签被切走会立即停止截图，避免截到别的页面；回到帖文页签后可在结果卡上点「重新截图」。</p>
+            <p id="archive-folder-missing" class="archive-warning" role="alert" hidden>截图存档已开启，但还没有选择存放文件夹，提取帖文时截图无处保存。请点下面的「选择存放文件夹」。</p>
             <div class="card-actions">
               <button id="archive-folder-button" class="test-button" type="button">选择存放文件夹</button>
               <span id="archive-folder-status" class="test-status" aria-live="polite">尚未选择存放文件夹</span>
             </div>
-            <p class="field-help">建议新建一个专用文件夹，例如「D:\舆情存档」。每条帖文会在里面单独建一个子文件夹。浏览器重启后第一次存档时，可能需要再点一次「允许」。</p>
+            <label class="archive-path-field">
+              <span>文件夹完整路径（自己粘贴，仅作记录）</span>
+              <input id="archive-folder-path" type="text" autocomplete="off" spellcheck="false" placeholder="例如 D:\舆情存档">
+            </label>
+            <p class="field-help">浏览器出于安全考虑，只告诉插件文件夹的名字，不告诉完整路径。选好文件夹后，在资源管理器里打开它，点地址栏复制路径粘贴到上面，日后就能在这里查到存在哪儿。建议新建一个专用文件夹，例如「D:\舆情存档」，每条帖文会在里面单独建一个子文件夹。浏览器重启后第一次存档时，可能需要再点一次「允许」。</p>
             <p id="archive-status" class="test-status" aria-live="polite"></p>
           </div>
         </section>

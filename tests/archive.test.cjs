@@ -158,6 +158,13 @@ async function settle(rounds = 20) {
     assert.match(Archive.folderName({ platform: "weibo", origin: "page", title: "", noteId: "RnHpD2nzq" }), /_微博_无标题_pD2nzq$/);
     assert.equal(Archive.sanitizeName("标题结尾带点...  ", 20), "标题结尾带点");
 
+    // 存放文件夹的完整路径：浏览器不给，由用户粘贴；去引号和末尾斜杠，末级名要和选定文件夹一致
+    deepEqual(Archive.checkFolderPath('  "D:\\舆情存档\\小红书帖文存档\\"  ', "小红书帖文存档"), { path: "D:\\舆情存档\\小红书帖文存档", ok: true, reason: "" });
+    deepEqual(Archive.checkFolderPath("/Users/me/存档/", "存档"), { path: "/Users/me/存档", ok: true, reason: "" });
+    assert.equal(Archive.checkFolderPath("D:\\Archive", "archive").ok, true, "Windows 路径大小写不敏感");
+    assert.equal(Archive.checkFolderPath("D:\\别的文件夹", "小红书帖文存档").reason, "mismatch");
+    assert.equal(Archive.checkFolderPath("   ", "小红书帖文存档").reason, "empty");
+
     assert.equal(Archive.imageExtension("image/webp", ""), "webp");
     assert.equal(Archive.imageExtension("", "https://wx1.sinaimg.cn/large/abc.jpeg?x=1"), "jpg");
     assert.equal(Archive.imageExtension("application/octet-stream", "https://sns-img.xhscdn.com/abc!nd_dft"), "jpg");
@@ -678,6 +685,11 @@ async function settle(rounds = 20) {
     const settings = await Archive.setSettings({ enabled: true });
     assert.equal(settings.enabled, true);
     assert.equal((await Archive.getSettings()).enabled, true);
+    assert.equal((await Archive.getSettings()).folderPath, "");
+    await Archive.setSettings({ folderPath: "D:\\舆情存档" });
+    const withPath = await Archive.getSettings();
+    assert.equal(withPath.folderPath, "D:\\舆情存档");
+    assert.equal(withPath.enabled, true, "记路径不影响开关");
   }
 
   // —— 侧边栏联动：开启存档 → 采集时带 archive 标记 → 收到截图信号截图 → 概括完写入文件夹 → 删除历史时删文件夹 ——
@@ -853,6 +865,16 @@ async function settle(rounds = 20) {
     vm.runInContext(fs.readFileSync(path.join(root, "panel.js"), "utf8"), context, { filename: "panel.js" });
     await settle();
     assert.equal(elements["#archive-hint"].hidden, false, "开启存档后提取按钮下要提醒不要切换页签");
+    assert.doesNotMatch(elements["#archive-hint"].textContent, /还没有选择存放文件夹/);
+    // 开启了存档却没选文件夹：提取前就在侧边栏提醒
+    const withRoot = context.XhsArchive.getRootHandle;
+    context.XhsArchive.getRootHandle = async () => null;
+    await context.refreshArchiveSettings();
+    assert.equal(elements["#archive-hint"].hidden, false);
+    assert.match(elements["#archive-hint"].textContent, /还没有选择存放文件夹/);
+    context.XhsArchive.getRootHandle = withRoot;
+    await context.refreshArchiveSettings();
+    assert.doesNotMatch(elements["#archive-hint"].textContent, /还没有选择存放文件夹/);
 
     // 长截图暂存时会切段：存档取原始上传文件，同一张长图只存一次
     const longOriginal = new Blob(["original-long"], { type: "image/png" });
@@ -1048,7 +1070,7 @@ async function settle(rounds = 20) {
     for (const id of ["archive-banner", "archive-hint", "archive-status", "archive-grant-button", "archive-retry-button"]) {
       assert.match(panelHtml, new RegExp(`id="${id}"`), `panel.html 缺少 #${id}`);
     }
-    for (const id of ["archive-enabled", "archive-folder-button", "archive-folder-status"]) {
+    for (const id of ["archive-enabled", "archive-folder-button", "archive-folder-status", "archive-folder-missing", "archive-folder-path"]) {
       assert.match(optionsHtml, new RegExp(`id="${id}"`), `options.html 缺少 #${id}`);
     }
     assert.match(optionsHtml, /截图期间请停留在帖文页签，不要切换/);

@@ -97,7 +97,7 @@ const api = context.SHUYE_AGENT_API;
   const pong = await api.ping();
   assert.equal(pong.ok, true);
   assert.equal(pong.apiVersion, 1);
-  assert.equal(pong.extensionVersion, "0.22.0");
+  assert.equal(pong.extensionVersion, JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8")).version);
 
   // 正常路径：按 noteId 找页签 → 注入采集脚本 → 等详情就绪 → 发采集消息；notify:false 时采集期间静默
   contextReplies = [
