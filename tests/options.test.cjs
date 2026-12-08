@@ -253,11 +253,11 @@ async function runSharedModeScenario() {
   assert.equal(els["#switch-to-split-button"].hidden, true);
 }
 
-// —— 截图存档设置：开启但没选文件夹要醒目提醒；选了文件夹显示用户记下的完整路径 ——
+// —— 截图存档设置：开启但没选文件夹要醒目提醒；再次选择时选择窗口打开在当前存放文件夹 ——
 async function runArchiveScenario() {
   const archiveIds = [
     "#archive-enabled", "#archive-folder-button", "#archive-folder-status",
-    "#archive-folder-missing", "#archive-folder-path", "#archive-status"
+    "#archive-folder-missing", "#archive-status"
   ];
   const els = Object.fromEntries(
     [...ids, ...promptSelectors, ...archiveIds].map((selector) => [
@@ -271,6 +271,7 @@ async function runArchiveScenario() {
   const store = {};
   let root = null;
   let pickerResult = null;
+  const pickerCalls = [];
   const ctx = {
     chrome: {
       permissions: { request: async () => true },
@@ -290,7 +291,11 @@ async function runArchiveScenario() {
       },
       querySelectorAll: () => []
     },
-    showDirectoryPicker: async () => pickerResult,
+    showDirectoryPicker: async (options) => {
+      pickerCalls.push(options);
+      if (!pickerResult) throw Object.assign(new Error("cancel"), { name: "AbortError" });
+      return pickerResult;
+    },
     URL, Promise, console,
     confirm: () => true,
     setInterval: () => 1,
@@ -308,10 +313,8 @@ async function runArchiveScenario() {
     permissionState: async (handle) => (handle ? "granted" : "none")
   };
   vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "options.js"), "utf8"), ctx, { filename: "options.js" });
-  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
-  await settle();
+  await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(els["#archive-folder-missing"].hidden, true, "存档没开时不提醒");
-  assert.equal(els["#archive-folder-path"].disabled, true, "没选文件夹时路径框不可填");
 
   // 开启存档、还没选文件夹：醒目提醒 + 状态标红
   els["#archive-enabled"].checked = true;
@@ -320,34 +323,19 @@ async function runArchiveScenario() {
   assert.equal(els["#archive-folder-status"].dataset.state, "error");
   assert.match(els["#archive-status"].textContent, /还没有选择存放文件夹/);
 
-  // 选了文件夹：提醒消失，提示去记完整路径
+  // 选了文件夹：提醒消失；第一次选择时没有 startIn
   pickerResult = { name: "小红书帖文存档" };
   await els["#archive-folder-button"].listeners.click();
+  assert.equal(pickerCalls[0].startIn, undefined);
   assert.equal(els["#archive-folder-missing"].hidden, true);
-  assert.equal(els["#archive-folder-path"].disabled, false);
-  assert.match(els["#archive-status"].textContent, /完整路径粘贴/);
-  assert.match(els["#archive-folder-status"].textContent, /存放在「小红书帖文存档」（完整路径未记录/);
+  assert.equal(els["#archive-folder-status"].textContent, "存放在「小红书帖文存档」文件夹");
 
-  // 粘贴对不上的路径：不保存并提示
-  els["#archive-folder-path"].value = "D:\\别的文件夹";
-  els["#archive-folder-path"].listeners.change();
-  await settle(); await settle();
-  assert.equal(els["#archive-folder-path"].dataset.state, "error");
-  assert.equal((await ctx.XhsArchive.getSettings()).folderPath, "");
-
-  // 粘贴正确的路径（带引号、末尾斜杠）：整理后保存，状态里显示完整路径
-  els["#archive-folder-path"].value = '"D:\\舆情存档\\小红书帖文存档\\"';
-  els["#archive-folder-path"].listeners.change();
-  await settle(); await settle(); await settle();
-  assert.equal((await ctx.XhsArchive.getSettings()).folderPath, "D:\\舆情存档\\小红书帖文存档");
-  assert.equal(els["#archive-folder-status"].textContent, "存放在「D:\\舆情存档\\小红书帖文存档」");
-  assert.equal(els["#archive-folder-path"].value, "D:\\舆情存档\\小红书帖文存档");
-
-  // 换成另一个文件夹：旧路径对不上就清掉
-  pickerResult = { name: "新存档" };
+  // 再点「选择存放文件夹」查看位置：窗口打开在当前文件夹；点取消不改设置
+  pickerResult = null;
   await els["#archive-folder-button"].listeners.click();
-  assert.equal((await ctx.XhsArchive.getSettings()).folderPath, "");
-  assert.match(els["#archive-folder-status"].textContent, /存放在「新存档」（完整路径未记录/);
+  assert.equal(pickerCalls[1].startIn, root, "选择窗口要打开在当前存放文件夹，地址栏能看到完整路径");
+  assert.equal(root.name, "小红书帖文存档");
+  assert.equal(els["#archive-folder-status"].textContent, "存放在「小红书帖文存档」文件夹");
 }
 
 (async () => {

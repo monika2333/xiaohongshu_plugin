@@ -158,12 +158,6 @@ async function settle(rounds = 20) {
     assert.match(Archive.folderName({ platform: "weibo", origin: "page", title: "", noteId: "RnHpD2nzq" }), /_微博_无标题_pD2nzq$/);
     assert.equal(Archive.sanitizeName("标题结尾带点...  ", 20), "标题结尾带点");
 
-    // 存放文件夹的完整路径：浏览器不给，由用户粘贴；去引号和末尾斜杠，末级名要和选定文件夹一致
-    deepEqual(Archive.checkFolderPath('  "D:\\舆情存档\\小红书帖文存档\\"  ', "小红书帖文存档"), { path: "D:\\舆情存档\\小红书帖文存档", ok: true, reason: "" });
-    deepEqual(Archive.checkFolderPath("/Users/me/存档/", "存档"), { path: "/Users/me/存档", ok: true, reason: "" });
-    assert.equal(Archive.checkFolderPath("D:\\Archive", "archive").ok, true, "Windows 路径大小写不敏感");
-    assert.equal(Archive.checkFolderPath("D:\\别的文件夹", "小红书帖文存档").reason, "mismatch");
-    assert.equal(Archive.checkFolderPath("   ", "小红书帖文存档").reason, "empty");
 
     assert.equal(Archive.imageExtension("image/webp", ""), "webp");
     assert.equal(Archive.imageExtension("", "https://wx1.sinaimg.cn/large/abc.jpeg?x=1"), "jpg");
@@ -728,11 +722,6 @@ async function settle(rounds = 20) {
     const settings = await Archive.setSettings({ enabled: true });
     assert.equal(settings.enabled, true);
     assert.equal((await Archive.getSettings()).enabled, true);
-    assert.equal((await Archive.getSettings()).folderPath, "");
-    await Archive.setSettings({ folderPath: "D:\\舆情存档" });
-    const withPath = await Archive.getSettings();
-    assert.equal(withPath.folderPath, "D:\\舆情存档");
-    assert.equal(withPath.enabled, true, "记路径不影响开关");
   }
 
   // —— 侧边栏联动：开启存档 → 采集时带 archive 标记 → 收到截图信号截图 → 概括完写入文件夹 → 删除历史时删文件夹 ——
@@ -1113,10 +1102,11 @@ async function settle(rounds = 20) {
     for (const id of ["archive-banner", "archive-hint", "archive-status", "archive-grant-button", "archive-retry-button"]) {
       assert.match(panelHtml, new RegExp(`id="${id}"`), `panel.html 缺少 #${id}`);
     }
-    for (const id of ["archive-enabled", "archive-folder-button", "archive-folder-status", "archive-folder-missing", "archive-folder-path"]) {
+    for (const id of ["archive-enabled", "archive-folder-button", "archive-folder-status", "archive-folder-missing"]) {
       assert.match(optionsHtml, new RegExp(`id="${id}"`), `options.html 缺少 #${id}`);
     }
     assert.match(optionsHtml, /截图期间请停留在帖文页签，不要切换/);
+    assert.doesNotMatch(optionsHtml, /archive-folder-path/, "不要让用户手动粘贴文件夹路径（用户明确否决）");
     assert.match(archiveSource, /const MAX_WEIBO_COMMENT_SCREENS = 10;/, "微博评论区截图按 10 屏封顶");
     const common = fs.readFileSync(path.join(root, "capture-common.js"), "utf8");
     assert.match(common, /XHS_ARCHIVE_PAGE_READY/);

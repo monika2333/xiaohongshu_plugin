@@ -407,13 +407,12 @@ document.querySelectorAll(".test-button[data-provider]").forEach((button) => {
   });
 });
 
-// —— 截图存档：开关、存放文件夹与路径备注即时生效，不走「保存全部设置」 ——
-// 浏览器只给文件夹名、不给完整路径，完整路径由用户粘贴到 #archive-folder-path 记录（Archive.checkFolderPath 核对末级名）。
+// —— 截图存档：开关与存放文件夹即时生效，不走「保存全部设置」 ——
+// 浏览器（File System Access）只给文件夹名、不给完整路径；想看位置就点「选择存放文件夹」，选择窗口会打开在当前文件夹。
 const archiveEnabledInput = document.querySelector("#archive-enabled");
 const archiveFolderButton = document.querySelector("#archive-folder-button");
 const archiveFolderStatus = document.querySelector("#archive-folder-status");
 const archiveFolderMissing = document.querySelector("#archive-folder-missing");
-const archiveFolderPathInput = document.querySelector("#archive-folder-path");
 const archiveStatus = document.querySelector("#archive-status");
 const Archive = globalThis.XhsArchive || null;
 
@@ -430,46 +429,22 @@ async function refreshArchiveUi() {
   archiveEnabledInput.checked = enabled;
   const root = await Archive.getRootHandle().catch(() => null);
   if (archiveFolderMissing) archiveFolderMissing.hidden = !(enabled && !root);
-  if (archiveFolderPathInput) {
-    archiveFolderPathInput.disabled = !root;
-    if (document.activeElement !== archiveFolderPathInput) archiveFolderPathInput.value = root ? settings.folderPath : "";
-  }
   if (!root) {
     archiveFolderStatus.textContent = "尚未选择存放文件夹";
     archiveFolderStatus.dataset.state = enabled ? "error" : "";
     return;
   }
-  const checked = Archive.checkFolderPath(settings.folderPath, root.name);
-  const where = checked.ok ? checked.path : root.name;
-  const pathNote = checked.ok ? "" : "（完整路径未记录，请粘贴到下方）";
   const permission = await Archive.permissionState(root);
   archiveFolderStatus.textContent = permission === "granted"
-    ? `存放在「${where}」${pathNote}`
-    : `存放在「${where}」${pathNote}，下次存档时需再点一次「允许」`;
+    ? `存放在「${root.name}」文件夹`
+    : `存放在「${root.name}」文件夹，下次存档时需再点一次「允许」`;
   archiveFolderStatus.dataset.state = permission === "granted" ? "ok" : "";
-}
-
-async function saveArchiveFolderPath() {
-  const root = await Archive.getRootHandle().catch(() => null);
-  if (!root) return;
-  const checked = Archive.checkFolderPath(archiveFolderPathInput.value, root.name);
-  if (checked.reason === "mismatch") {
-    archiveFolderPathInput.dataset.state = "error";
-    setArchiveStatus(`这个路径最后一级不是「${root.name}」，和选定的文件夹对不上，没有保存。请到资源管理器里打开「${root.name}」再复制地址栏。`, "error");
-    return;
-  }
-  archiveFolderPathInput.dataset.state = "";
-  await Archive.setSettings({ folderPath: checked.path });
-  archiveFolderPathInput.value = checked.path;
-  setArchiveStatus(checked.path ? `已记下完整路径：${checked.path}` : "已清除路径记录。", checked.path ? "ok" : "");
-  await refreshArchiveUi().catch(() => {});
 }
 
 if (Archive && archiveEnabledInput && archiveFolderButton) {
   if (!Archive.isSupported()) {
     archiveEnabledInput.disabled = true;
     archiveFolderButton.disabled = true;
-    if (archiveFolderPathInput) archiveFolderPathInput.disabled = true;
     setArchiveStatus("当前浏览器不支持写入本地文件夹，无法使用截图存档。", "error");
   }
 
@@ -501,26 +476,22 @@ if (Archive && archiveEnabledInput && archiveFolderButton) {
 
   archiveFolderButton.addEventListener("click", async () => {
     try {
-      const handle = await globalThis.showDirectoryPicker({ id: "shuye-archive", mode: "readwrite" });
+      // 已选过文件夹时，选择窗口直接打开在当前存放文件夹，地址栏就能看到完整路径
+      const current = await Archive.getRootHandle().catch(() => null);
+      const handle = await globalThis.showDirectoryPicker({
+        id: "shuye-archive",
+        mode: "readwrite",
+        ...(current ? { startIn: current } : {})
+      });
       await Archive.setRootHandle(handle);
-      const settings = await Archive.getSettings();
-      // 换了文件夹，旧的路径记录对不上就清掉，免得显示错地方
-      const kept = Archive.checkFolderPath(settings.folderPath, handle.name);
-      await Archive.setSettings({ folderName: handle.name, folderPath: kept.ok ? kept.path : "" });
-      setArchiveStatus(kept.ok
-        ? `已选择「${kept.path}」，之后的存档都写入这个文件夹。`
-        : `已选择「${handle.name}」，之后的存档都写入这个文件夹。浏览器不告诉插件完整路径，建议把它的完整路径粘贴到上面的输入框，免得日后忘了存在哪儿。`, "ok");
-      if (!kept.ok && archiveFolderPathInput) archiveFolderPathInput.dataset.state = "";
+      await Archive.setSettings({ folderName: handle.name });
+      setArchiveStatus(`已选择「${handle.name}」，之后的存档都写入这个文件夹。`, "ok");
     } catch (error) {
       if (error?.name === "AbortError") return;
       setArchiveStatus(`没能选择文件夹：${error?.message || "未知错误"}`, "error");
     } finally {
       await refreshArchiveUi().catch(() => {});
     }
-  });
-
-  archiveFolderPathInput?.addEventListener("change", () => {
-    saveArchiveFolderPath().catch((error) => setArchiveStatus(error?.message || "路径未能保存。", "error"));
   });
 
   refreshArchiveUi().catch(() => {});
