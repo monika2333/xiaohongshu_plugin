@@ -571,7 +571,8 @@ function basketItem(id, title, { kind = "live_page", platform = "xiaohongshu", l
   assert.equal(tabsUpdates.length, 0, "点停止不应跳转页签");
   assert.deepEqual(findTabMessage("XHS_CANCEL_CAPTURE").map((entry) => entry.tabId), [8]);
   assert.deepEqual(findRuntime("XHS_AI_CANCEL_TASK").map((message) => message.key), ["page:8"]);
-  assert.match(elements["#task-list"].innerHTML, /正在停止…/);
+  assert.match(elements["#task-list"].innerHTML, /task-stop" type="button" disabled title="正在停止"/);
+  assert.doesNotMatch(elements["#task-list"].innerHTML, /merge-item-meta/, "任务条行尾只放停止按钮，不再显示进度数字");
   assert.match(elements["#task-list"].innerHTML, /data-stopping="true"/);
   // 内容脚本按停止上报后，任务条撤掉这一行，页签状态显示「已停止」
   runtimeListener({

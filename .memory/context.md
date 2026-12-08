@@ -1,7 +1,7 @@
 # 项目上下文
 
 > 本文件反映项目**当前**状态。事实变化时改写对应段落，不追加流水账。
-> 最近更新：2026-12-08（v0.24.1 小红书边加载边截图：整体平移的帧按新位置复用，减少补截）
+> 最近更新：2026-12-08（v0.24.2 任务条行尾的进度数字换成停止按钮）
 
 ## 产品概况
 
@@ -9,7 +9,7 @@
 - 功能：采集小红书、微博帖文的正文、图片、视频字幕与前 50 条一级评论，调用用户自备的 OpenAI-compatible 模型（默认文字与图片共用一个模型、只填一份 Key，可在设置里分开配置），生成「★标题 + 一段正文 + 平台与链接」的固定格式舆情简报。
 - 支持：单条概括、最多 5 条跨平台合并概括、已删帖文的截图识别、分享短链自动识别、概括历史（本机 100 条）、飞书自动推送、可选的截图存档（帖文页截图与配图存到用户自选文件夹）。
 - 发布：已上架 Microsoft Edge Add-ons（扩展 ID `hiafnpkhaeignkaealneapnangmbjedj`）与 Chrome Web Store。
-- 当前版本：0.24.1。更早的演进见 `git log`。
+- 当前版本：0.24.2。更早的演进见 `git log`。
 
 ## 硬约束（合规与商店）
 
@@ -56,7 +56,7 @@
 - **链接只写 `source.givenUrl`**，永远不改 `source.url`。`source.url` 会进入证据和缓存键，改了会触发重新调用模型。例外是截图 payload 的**创建时**：暂存卡上挂着的链接经 `XHS_AI_SCREENSHOT_RECOGNIZE`/`_ADD` 的 `sourceUrl` 字段写入 `source.url`（先于任何模型调用，无缓存失效问题）；事后补链接（含识别期间才选定的链接，落地后走 `XHS_AI_MERGE_SET_LINK`）仍只写 `givenUrl`。
 - **补链接不调用模型、不自动重复推送**：用结果里已有的 `structured` 重新渲染，并按 `historyId` 同步历史。合并结果只有在条目集合（`itemIds`）未变时才原地重渲染。生成进行中贴入的待补链接会延迟推送：后台先记 `notification = { status: "deferred" }`，面板 relink 后调 `XHS_AI_NOTIFY_FEISHU_RESULT` 用最终文本补发，一次生成仍只有一条消息；已经发送过之后再补链接/编辑不自动重发，结果卡显示「飞书里仍是旧版本」+ 飞书图标红点，点图标重发当前文本。结果对象带 `renderedText`（程序最后一次渲染的干净文本），后台按 `text !== renderedText` 判断是否被手工编辑；编辑过就只替换来源后缀或旧链接，两者都找不到时保持用户文本并返回 `linkApplied: "kept"`，不整段覆盖。历史始终写干净的重渲染文本。
 - **飞书发送状态**：`notification.status` 为 `sent | failed | deferred`；成功时带 `sentText`（实际发送的文本），用于判断结果卡/历史里是否还是旧版本。后台推送前用 `XHS_AI_QUERY_PENDING_LINK` 向面板同步查询待补链接（面板有 pending 就答 true，即使已切走；无 pending 时只有 `activeTabId` 匹配才答 false，避免多窗口里非属主抢先答 false；合并任务只由运行它的面板应答），延迟补发走 `XHS_AI_NOTIFY_FEISHU_RESULT`。补发期间按 `historyId` 记录在途，点图标提示“正在推送飞书，请稍候”，避免第二条；更新历史与工作流快照里的 `notification` 时不广播 `XHS_AI_WORKFLOW_STATE`，避免覆盖面板当前编辑。
-- **停止任务**（v0.24.0）：任务条每行的 ✕ 调 `panel.js` 的 `stopTask(key)`，行标为「正在停止…」直到原任务收尾（10 秒兜底撤行）。页签任务（含截图重新生成借用的页签）向内容脚本发 `XHS_CANCEL_CAPTURE`：`capture-common.js` 置停止标记，下一次 `sendProgress`（两个平台每滚一步 / 每读一页评论都会上报）抛出 `cancelled` 错误，发文字模型前后也各查一次，失败上报带 `cancelled` → 工作流 `status: "cancelled"`。同时向后台发 `XHS_AI_CANCEL_TASK { key }`：后台 `withCancellable` 按任务键（`page:<tabId>`、`merge`、`shot:single`、`shot:merge:<id>`，截图消息带 `taskKey`）登记 `AbortController`，`signal` 经 `resolveModels` 挂到生效配置上、由每个 `callChat` 带进请求；模型刚答完才收到停止时在推送与写历史前 `throwIfCancelled`。错误回复带 `cancelled: true`，面板据此显示「已停止」（`STOPPED_STATUS`），不当成失败。新增调模型的入口要传 `signal: config.signal`，否则停不下来。
+- **停止任务**（v0.24.0）：任务条每行行尾的 ✕（v0.24.2 起取代原来的进度数字，进度只在状态卡显示） 调 `panel.js` 的 `stopTask(key)`，行标为「正在停止…」直到原任务收尾（10 秒兜底撤行）。页签任务（含截图重新生成借用的页签）向内容脚本发 `XHS_CANCEL_CAPTURE`：`capture-common.js` 置停止标记，下一次 `sendProgress`（两个平台每滚一步 / 每读一页评论都会上报）抛出 `cancelled` 错误，发文字模型前后也各查一次，失败上报带 `cancelled` → 工作流 `status: "cancelled"`。同时向后台发 `XHS_AI_CANCEL_TASK { key }`：后台 `withCancellable` 按任务键（`page:<tabId>`、`merge`、`shot:single`、`shot:merge:<id>`，截图消息带 `taskKey`）登记 `AbortController`，`signal` 经 `resolveModels` 挂到生效配置上、由每个 `callChat` 带进请求；模型刚答完才收到停止时在推送与写历史前 `throwIfCancelled`。错误回复带 `cancelled: true`，面板据此显示「已停止」（`STOPPED_STATUS`），不当成失败。新增调模型的入口要传 `signal: config.signal`，否则停不下来。
 - **任务进行中补链接**：面板先写槽位 `pendingGivenUrl`，任务完成后再 `XHS_AI_RELINK`；后台 `relinkResult` 遇到 `working` 或 pageSession 不一致时不改写工作流状态。
 - **合并结果找回**：`mergeSlot.result` 在切换焦点后通过合并概括区入口恢复；清单条目集合与 `itemIds` 不一致时入口和来源标签标为「上次合并」。
 - **当前帖文区只显示平台徽标**：提取到的标题/正文只进入结果卡，不在“当前帖文”按钮上方重复渲染。

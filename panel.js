@@ -389,9 +389,7 @@ function renderTasks() {
   elements.taskList.innerHTML = items.map((task) => {
     const badge = taskBadge(task);
     const label = task.title || "正在处理";
-    const meta = task.count != null
-      ? `${Math.min(task.count, LIMIT)} / ${LIMIT}`
-      : `${Math.max(0, Math.min(100, Number(task.percent) || 0))}%`;
+    // 行尾只放停止按钮（原来的进度数字去掉，进度看下方状态卡）
     const stopButton = task.stopping
       ? `<button class="merge-remove task-stop" type="button" disabled title="正在停止">…</button>`
       : `<button class="merge-remove task-stop" type="button" title="停止这个任务，不生成结果" aria-label="停止任务">✕</button>`;
@@ -399,7 +397,6 @@ function renderTasks() {
       `<span class="task-spinner" aria-hidden="true"></span>` +
       `<span class="merge-item-label" title="${escapeHtml(label)}">${escapeHtml(label)}</span>` +
       `<span class="merge-badge ${badge.className}">${badge.label}</span>` +
-      `<span class="merge-item-meta">${escapeHtml(task.stopping ? "正在停止…" : meta)}</span>` +
       stopButton +
       "</li>";
   }).join("");
