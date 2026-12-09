@@ -2649,6 +2649,14 @@ function basketItem(id, title, { kind = "live_page", platform = "xiaohongshu", l
     "https://xhslink.cn/o/1qbjU0B1ODG"
   );
   assert.equal(context.extractPostUrl("这段文案里没有链接"), null);
+  // 新版 App 分享文案的短链域名是 xhslink.com
+  assert.equal(
+    context.extractPostUrl("学生没有生存空间了 https://xhslink.com/o/59IdAq1ate0 存好内容，去【小红书】一睹为快~"),
+    "https://xhslink.com/o/59IdAq1ate0"
+  );
+  assert.equal(context.isSupportedGivenLink("https://xhslink.com/o/59IdAq1ate0"), true);
+  assert.equal(context.validateScreenshotLink("https://xhslink.com/o/59IdAq1ate0"), "https://xhslink.com/o/59IdAq1ate0");
+  assert.equal(context.extractPostUrl("https://notxhslink.com/o/abc"), null);
 
   // —— 链接行内编辑：粘入带全角括号的整段文字，只保存干净的帖文链接 ——
   const editorLink = "https://www.xiaohongshu.com/explore/6af918430000000022038c3c?xsec_source=app_share";

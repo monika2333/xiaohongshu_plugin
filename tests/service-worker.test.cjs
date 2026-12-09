@@ -97,6 +97,8 @@ assert.ok(manifest.optional_host_permissions.includes("<all_urls>"), "截图存�
 assert.ok(!manifest.host_permissions.includes("<all_urls>"), "<all_urls> 不能出现在安装时的 host_permissions");
 assert.ok(manifest.host_permissions.includes("https://xhslink.cn/*"));
 assert.ok(manifest.host_permissions.includes("https://*.xhslink.cn/*"));
+assert.ok(manifest.host_permissions.includes("https://xhslink.com/*"));
+assert.ok(manifest.host_permissions.includes("https://*.xhslink.com/*"));
 const packageJson = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8"));
 assert.equal(packageJson.version, manifest.version, "manifest.json 与 package.json 版本号要同步");
 
@@ -1338,6 +1340,9 @@ const payload = {
   const shortByPath = await context.resolveLink("https://xhslink.cn/o/path-id");
   assert.equal(shortByPath.noteId, shortNoteId);
   assert.equal(shortFetch.url, "https://xhslink.cn/o/path-id");
+  const shortDotCom = await context.resolveLink("https://xhslink.com/o/dotcom-id");
+  assert.equal(shortDotCom.noteId, shortNoteId);
+  assert.equal(shortFetch.url, "https://xhslink.com/o/dotcom-id");
 
   const encodedRedirect = encodeURIComponent(
     `https://www.xiaohongshu.com/explore/${shortNoteId}?xsec_token=tok`

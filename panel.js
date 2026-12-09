@@ -595,7 +595,12 @@ function noteIdFromUrlForPlatform(platform, url) {
   }
 }
 
-// 从分享文案或裸链接里提取第一条小红书/微博帖文链接；短链（xhslink.cn）整条接受，
+// 小红书分享短链有两个域名：xhslink.cn 与 xhslink.com（2026-12 起 App 分享文案也会给 .com）
+function isXhsShortLinkHost(host) {
+  return /(^|\.)xhslink\.(cn|com)$/i.test(String(host || ""));
+}
+
+// 从分享文案或裸链接里提取第一条小红书/微博帖文链接；短链（xhslink.cn / xhslink.com）整条接受，
 // 长链要求是帖文地址，避免用户主页等链接进来白等超时。
 function extractPostUrl(rawText) {
   const text = String(rawText || "");
@@ -614,7 +619,7 @@ function extractPostUrl(rawText) {
       const parsed = new URL(rawCandidate.replace(/^http:\/\//i, "https://"));
       if (parsed.protocol !== "https:") continue;
       const host = parsed.hostname.toLowerCase();
-      if (host === "xhslink.cn" || host.endsWith(".xhslink.cn")) return parsed.href;
+      if (isXhsShortLinkHost(host)) return parsed.href;
       if ((host === "xiaohongshu.com" || host.endsWith(".xiaohongshu.com")) &&
         detectPostPlatform(parsed.href) === "xiaohongshu") return parsed.href;
       if ((host === "weibo.com" || host.endsWith(".weibo.com")) &&
@@ -1296,7 +1301,7 @@ function isSupportedGivenLink(value) {
     const parsed = new URL(String(value || "").trim());
     if (parsed.protocol !== "https:") return false;
     const host = parsed.hostname.toLowerCase();
-    return host === "xhslink.cn" || host.endsWith(".xhslink.cn") ||
+    return isXhsShortLinkHost(host) ||
       host === "xiaohongshu.com" || host.endsWith(".xiaohongshu.com") ||
       host === "weibo.com" || host.endsWith(".weibo.com");
   } catch {
@@ -1313,8 +1318,8 @@ function validateScreenshotLink(value) {
   }
   const host = parsed.hostname.toLowerCase();
   if (parsed.protocol !== "https:" ||
-    !(host.endsWith("xiaohongshu.com") || host === "xhslink.cn" || host.endsWith(".xhslink.cn"))) {
-    throw new Error("截图帖文的链接需为小红书地址（xiaohongshu.com 或 xhslink.cn）。");
+    !(host.endsWith("xiaohongshu.com") || isXhsShortLinkHost(host))) {
+    throw new Error("截图帖文的链接需为小红书地址（xiaohongshu.com 或 xhslink 短链）。");
   }
   return parsed.href;
 }

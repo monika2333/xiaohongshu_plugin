@@ -175,6 +175,11 @@ function xhsNoteIdFromHtmlMeta(html, baseUrl) {
   return null;
 }
 
+// 小红书分享短链有两个域名：xhslink.cn 与 xhslink.com（2026-12 起 App 分享文案也会给 .com）
+function isXhsShortLinkHost(host) {
+  return /(^|\.)xhslink\.(cn|com)$/i.test(String(host || ""));
+}
+
 // 短链实测（2026-10-28，本机匿名网络，未登录小红书）：
 //   https://xhslink.cn/o/AxnRePgIokn
 //   → 302 https://www.xiaohongshu.com/login?redirectPath=http%3A%2F%2Fwww.xiaohongshu.com
@@ -247,7 +252,7 @@ async function resolveLink(rawUrl) {
   if (parsed.protocol !== "https:") throw new Error("链接必须使用 HTTPS。");
   const host = parsed.hostname.toLowerCase();
 
-  if (host === "xhslink.cn" || host.endsWith(".xhslink.cn")) {
+  if (isXhsShortLinkHost(host)) {
     return resolveShortShareLink(parsed.href);
   }
   if (host === "xiaohongshu.com" || host.endsWith(".xiaohongshu.com")) {
@@ -1152,8 +1157,8 @@ function validateScreenshotSourceUrl(value) {
     throw new Error("原始链接不是有效网址。");
   }
   const host = parsed.hostname.toLowerCase();
-  if (parsed.protocol !== "https:" || !(host.endsWith("xiaohongshu.com") || host === "xhslink.cn" || host.endsWith(".xhslink.cn"))) {
-    throw new Error("原始链接需为小红书帖文地址（xiaohongshu.com 或 xhslink.cn）。");
+  if (parsed.protocol !== "https:" || !(host.endsWith("xiaohongshu.com") || isXhsShortLinkHost(host))) {
+    throw new Error("原始链接需为小红书帖文地址（xiaohongshu.com 或 xhslink 短链）。");
   }
   return parsed.href;
 }
