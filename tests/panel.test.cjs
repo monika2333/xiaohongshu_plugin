@@ -1304,7 +1304,7 @@ function basketItem(id, title, { kind = "live_page", platform = "xiaohongshu", l
 
   // 解析失败：内联选择列表包含当前帖文、清单每条（含截图）与新帖
   setRuntime(async (message) => {
-    if (message.type === "XHS_AI_RESOLVE_LINK") return { ok: true, platform: "xiaohongshu", noteId: null, resolvedUrl: "https://www.xiaohongshu.com/login" };
+    if (message.type === "XHS_AI_RESOLVE_LINK") return { ok: true, platform: "xiaohongshu", noteId: null, resolvedUrl: "https://www.xiaohongshu.com/login", landing: "www.xiaohongshu.com/login" };
     return { ok: true };
   });
   elements["#material-input"].value = "https://xhslink.cn/o/risk-control";
@@ -1314,6 +1314,7 @@ function basketItem(id, title, { kind = "live_page", platform = "xiaohongshu", l
   assert.match(elements["#link-choice-options"].innerHTML, /当前帖文/);
   assert.match(elements["#link-choice-options"].innerHTML, /截图/);
   assert.match(elements["#link-choice-options"].innerHTML, /作为新帖打开/);
+  assert.match(elements["#material-feedback"].textContent, /短链落到 www\.xiaohongshu\.com\/login/);
 
   // 选择清单里的截图条目：链接补到该条目
   setRuntime(async (message) => {

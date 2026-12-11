@@ -1744,7 +1744,9 @@ async function handleMaterialLink({ skipShotOffer = false } = {}) {
   if (token !== linkResolveToken) return;
   if (!resolved?.noteId) {
     showLinkChoice(url);
-    showMaterialFeedback("无法自动判断这条链接属于哪条帖文，请在下方选择。", "error");
+    // 带上短链落地的域名+路径（无查询参数），便于排查短链为什么解析不出帖子
+    const landing = resolved?.landing ? `（短链落到 ${resolved.landing}）` : "";
+    showMaterialFeedback(`无法自动判断这条链接属于哪条帖文${landing}，请在下方选择。`, "error");
     return;
   }
   const tabCandidate = currentTabCandidate();

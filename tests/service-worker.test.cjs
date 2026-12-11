@@ -1383,6 +1383,46 @@ const payload = {
   const shortUnresolved = await context.resolveLink("https://xhslink.cn/o/unresolved");
   assert.equal(shortUnresolved.ok, true);
   assert.equal(shortUnresolved.noteId, null);
+  assert.equal(shortUnresolved.landing, "www.xiaohongshu.com/website-login/captcha");
+
+  // 三层编码塞在参数里：整条地址逐层解码也能找到
+  const tripleRedirect = encodeURIComponent(encodeURIComponent(encodeURIComponent(
+    `https://www.xiaohongshu.com/discovery/item/${shortNoteId}?xsec_token=tok`
+  )));
+  context.fetch = async () => ({
+    ok: true,
+    url: `https://www.xiaohongshu.com/website-login/error?redirectPath=${tripleRedirect}`,
+    text: async () => "<html></html>"
+  });
+  assert.equal((await context.resolveLink("https://xhslink.com/o/triple")).noteId, shortNoteId);
+
+  // 短链域名自己返回 200 落地页、用脚本或 meta refresh 跳转
+  context.fetch = async () => ({
+    ok: true,
+    url: "https://xhslink.com/o/script-jump",
+    text: async () => `<html><script>window.location.href="https:\/\/www.xiaohongshu.com\/discovery\/item\/${shortNoteId}?xsec_token=tok"</script></html>`
+  });
+  assert.equal((await context.resolveLink("https://xhslink.com/o/script-jump")).noteId, shortNoteId);
+  context.fetch = async () => ({
+    ok: true,
+    url: "https://xhslink.com/o/refresh-jump",
+    text: async () => `<html><head><meta http-equiv="refresh" content="0;url=https://www.xiaohongshu.com/explore/${shortNoteId}"></head></html>`
+  });
+  assert.equal((await context.resolveLink("https://xhslink.com/o/refresh-jump")).noteId, shortNoteId);
+  context.fetch = async () => ({
+    ok: true,
+    url: "https://xhslink.com/o/state-id",
+    text: async () => `<html><script>window.__INITIAL_STATE__={"note":{"noteId":"${shortNoteId}"}}</script></html>`
+  });
+  assert.equal((await context.resolveLink("https://xhslink.com/o/state-id")).noteId, shortNoteId);
+
+  // 已落到小红书页面时仍只读 meta，不扫正文里的推荐帖
+  context.fetch = async () => ({
+    ok: true,
+    url: "https://www.xiaohongshu.com/explore",
+    text: async () => `<html><body><a href="/explore/${shortNoteId}">推荐</a></body></html>`
+  });
+  assert.equal((await context.resolveLink("https://xhslink.com/o/feed")).noteId, null);
   assert.equal(shortUnresolved.platform, "xiaohongshu");
 
   context.fetch = async () => {

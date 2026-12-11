@@ -217,27 +217,54 @@ async function resolveShortShareLink(input) {
   } catch {
     finalUrl = new URL(input);
   }
-  let noteId = xhsNoteIdFromPathname(finalUrl.pathname);
-
-  if (!noteId) {
-    // URLSearchParams 取值时已经做过一次解码；部分登录页会把地址再编码一层。
-    for (const value of finalUrl.searchParams.values()) {
-      let decoded = value;
-      try { decoded = decodeURIComponent(value); } catch { /* 保留原值 */ }
-      noteId = xhsNoteIdFromUrlLike(decoded, finalUrl) || xhsNoteIdFromUrlLike(value, finalUrl);
-      if (noteId) break;
-    }
-  }
+  // 整条落地地址逐层解码（最多 4 层）后找帖文路径：风控/404/登录页会把原帖地址
+  // 套几层编码塞进不同参数里，逐个参数解一两层不够用。
+  let noteId = xhsNoteIdFromPathname(finalUrl.pathname) || xhsNoteIdFromEncodedText(finalUrl.href);
 
   if (!noteId && typeof response?.text === "function") {
     try {
-      noteId = xhsNoteIdFromHtmlMeta(await response.text(), finalUrl.href);
+      const html = await response.text();
+      noteId = xhsNoteIdFromHtmlMeta(html, finalUrl.href) ||
+        // 仍停在短链域名上（没走 HTTP 跳转，而是落地页用脚本/meta refresh 跳），
+        // 这类页面没有推荐流，可以在整页里找目标帖文地址
+        (isXhsShortLinkHost(finalUrl.hostname) ? xhsNoteIdFromShortLinkPage(html) : null);
     } catch {
       noteId = null;
     }
   }
 
-  return { ok: true, platform: "xiaohongshu", noteId: noteId || null, resolvedUrl: finalUrl.href };
+  return {
+    ok: true,
+    platform: "xiaohongshu",
+    noteId: noteId || null,
+    resolvedUrl: finalUrl.href,
+    // 只给域名+路径，不带查询参数（xsec_token 等），供面板在解析失败时提示落到了哪里
+    landing: `${finalUrl.hostname}${finalUrl.pathname}`
+  };
+}
+
+function xhsNoteIdFromEncodedText(value) {
+  let text = String(value || "");
+  for (let depth = 0; depth < 5; depth += 1) {
+    const unescaped = text.replace(/&amp;/g, "&").replace(/\\u002F/gi, "/").replace(/\\\//g, "/");
+    const match = unescaped.match(XHS_NOTE_ID_PATTERN);
+    if (match) return match[1];
+    let decoded;
+    try { decoded = decodeURIComponent(unescaped); } catch { break; }
+    if (decoded === unescaped) break;
+    text = decoded;
+  }
+  return null;
+}
+
+function xhsNoteIdFromShortLinkPage(html) {
+  const text = String(html || "").slice(0, 200000);
+  const refresh = text.match(/<meta[^>]+http-equiv=["']refresh["'][^>]+content=["'][^"']*url=([^"']+)["']/i);
+  const fromRefresh = refresh ? xhsNoteIdFromEncodedText(refresh[1]) : null;
+  if (fromRefresh) return fromRefresh;
+  const fromUrl = xhsNoteIdFromEncodedText(text);
+  if (fromUrl) return fromUrl;
+  return text.match(/["']?note_?id["']?\s*[:=]\s*["']([0-9a-f]{24})["']/i)?.[1] || null;
 }
 
 async function resolveLink(rawUrl) {
