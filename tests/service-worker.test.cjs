@@ -99,6 +99,7 @@ assert.ok(manifest.host_permissions.includes("https://xhslink.cn/*"));
 assert.ok(manifest.host_permissions.includes("https://*.xhslink.cn/*"));
 assert.ok(manifest.host_permissions.includes("https://xhslink.com/*"));
 assert.ok(manifest.host_permissions.includes("https://*.xhslink.com/*"));
+assert.ok(manifest.permissions.includes("webRequest"));
 const packageJson = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8"));
 assert.equal(packageJson.version, manifest.version, "manifest.json 与 package.json 版本号要同步");
 
@@ -1423,6 +1424,34 @@ const payload = {
     text: async () => `<html><body><a href="/explore/${shortNoteId}">推荐</a></body></html>`
   });
   assert.equal((await context.resolveLink("https://xhslink.com/o/feed")).noteId, null);
+
+  // 匿名请求落到 /404、地址里没有 ID：从 webRequest 记录的中间跳转里取
+  const redirectListeners = new Set();
+  context.chrome.webRequest = {
+    onBeforeRedirect: {
+      addListener: (listener, filter) => {
+        assert.ok(filter.urls.includes("https://xhslink.com/*"));
+        redirectListeners.add(listener);
+      },
+      removeListener: (listener) => redirectListeners.delete(listener)
+    }
+  };
+  context.fetch = async (url) => {
+    for (const listener of redirectListeners) {
+      listener({ requestId: "other", tabId: 5, url, redirectUrl: `https://www.xiaohongshu.com/explore/${"f".repeat(24)}` });
+      listener({ requestId: "r1", tabId: -1, url, redirectUrl: `https://www.xiaohongshu.com/discovery/item/${shortNoteId}?xsec_token=tok&type=normal` });
+      listener({ requestId: "r1", tabId: -1, url: `https://www.xiaohongshu.com/discovery/item/${shortNoteId}`, redirectUrl: "https://www.xiaohongshu.com/404?source=%2F404%2Fsec_x&error_code=300031" });
+    }
+    return {
+      ok: true,
+      url: "https://www.xiaohongshu.com/404?source=%2F404%2Fsec_x&error_code=300031",
+      text: async () => "<html><head><title>404</title></head></html>"
+    };
+  };
+  const via404 = await context.resolveLink("https://xhslink.com/o/97LkVP8c2EJ");
+  assert.equal(via404.noteId, shortNoteId);
+  assert.equal(redirectListeners.size, 0, "解析结束后应移除跳转监听");
+  delete context.chrome.webRequest;
   assert.equal(shortUnresolved.platform, "xiaohongshu");
 
   context.fetch = async () => {

@@ -189,9 +189,46 @@ function isXhsShortLinkHost(host) {
 // 确认，当前按同一套规则兜底：路径 → 查询参数（必要时解两层编码）→ og:url/canonical。
 // 查询参数值可能再套一层编码（404 页把 redirectPath 嵌在 source 参数里），所以先解码
 // 一次再匹配；HTML 只读这两处元信息，不扫描正文，避免推荐帖 ID 误判。
+// 2026-12-11 用户实测：xhslink.com/o/<短码> 匿名请求最终落到 www.xiaohongshu.com/404，
+// 地址和页面里都没有帖子 ID；ID 只在中间那一跳（短链 302 到 /discovery/item/<ID>）里。
+// fetch 拿不到中间跳转，所以用 webRequest.onBeforeRedirect 只读记录这次请求的跳转地址。
+const SHORT_LINK_REDIRECT_FILTER = {
+  urls: [
+    "https://xhslink.cn/*", "https://*.xhslink.cn/*",
+    "https://xhslink.com/*", "https://*.xhslink.com/*",
+    "http://xhslink.cn/*", "http://*.xhslink.cn/*",
+    "http://xhslink.com/*", "http://*.xhslink.com/*",
+    "https://*.xiaohongshu.com/*", "http://*.xiaohongshu.com/*"
+  ]
+};
+
+function watchShortLinkRedirects(input) {
+  const onBeforeRedirect = chrome.webRequest?.onBeforeRedirect;
+  const hops = [];
+  if (!onBeforeRedirect?.addListener) return { hops, stop: () => {} };
+  let requestId = null;
+  const listener = (details) => {
+    // 只认后台发出（tabId -1）且从这条短链开始的那一串请求
+    if (details?.tabId !== undefined && details.tabId !== -1) return;
+    if (requestId === null) {
+      if (details?.url !== input) return;
+      requestId = details.requestId;
+    }
+    if (details.requestId !== requestId) return;
+    if (details.redirectUrl) hops.push(String(details.redirectUrl));
+  };
+  try {
+    onBeforeRedirect.addListener(listener, SHORT_LINK_REDIRECT_FILTER);
+  } catch {
+    return { hops, stop: () => {} };
+  }
+  return { hops, stop: () => { try { onBeforeRedirect.removeListener(listener); } catch { /* 忽略 */ } } };
+}
+
 async function resolveShortShareLink(input) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), SHORT_LINK_TIMEOUT_MS);
+  const redirects = watchShortLinkRedirects(input);
   let response;
   try {
     // credentials: "omit"：不在后台请求里带上用户的小红书会话。
@@ -208,6 +245,7 @@ async function resolveShortShareLink(input) {
     throw new Error("无法访问短链服务，请检查网络后重试。");
   } finally {
     clearTimeout(timer);
+    redirects.stop();
   }
 
   const resolvedUrl = String(response?.url || input);
@@ -220,6 +258,11 @@ async function resolveShortShareLink(input) {
   // 整条落地地址逐层解码（最多 4 层）后找帖文路径：风控/404/登录页会把原帖地址
   // 套几层编码塞进不同参数里，逐个参数解一两层不够用。
   let noteId = xhsNoteIdFromPathname(finalUrl.pathname) || xhsNoteIdFromEncodedText(finalUrl.href);
+  // 落地页没有 ID 时，按跳转顺序查中间每一跳的地址
+  for (const hop of redirects.hops) {
+    if (noteId) break;
+    noteId = xhsNoteIdFromEncodedText(hop);
+  }
 
   if (!noteId && typeof response?.text === "function") {
     try {

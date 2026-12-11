@@ -1,7 +1,7 @@
 # 项目上下文
 
 > 本文件反映项目**当前**状态。事实变化时改写对应段落，不追加流水账。
-> 最近更新：2026-12-11（v0.24.7 短链解析加固）
+> 最近更新：2026-12-11（v0.24.8 短链从中间跳转取帖子 ID）
 
 ## 产品概况
 
@@ -9,12 +9,12 @@
 - 功能：采集小红书、微博帖文的正文、图片、视频字幕与前 50 条一级评论，调用用户自备的 OpenAI-compatible 模型（默认文字与图片共用一个模型、只填一份 Key，可在设置里分开配置），生成「★标题 + 一段正文 + 平台与链接」的固定格式舆情简报。
 - 支持：单条概括、最多 5 条跨平台合并概括、已删帖文的截图识别、分享短链自动识别、概括历史（本机 100 条）、飞书自动推送、可选的截图存档（帖文页截图与配图存到用户自选文件夹）。
 - 发布：已上架 Microsoft Edge Add-ons（扩展 ID `hiafnpkhaeignkaealneapnangmbjedj`）与 Chrome Web Store。
-- 当前版本：0.24.7。更早的演进见 `git log`。
+- 当前版本：0.24.8。更早的演进见 `git log`。
 
 ## 硬约束（合规与商店）
 
 - 不内置任何 API Key，模型 Key 由用户自行填写。
-- `host_permissions` 只列必要域名，不用 `<all_urls>`。模型 API 域名走 `optional_host_permissions`，保存或测试设置时按需申请。`<all_urls>` 只作为可选权限，用户开启截图存档时才申请（`captureVisibleTab` 只认它或 activeTab）。`declarativeNetRequestWithHostAccess` 只用于给扩展自己的 `*.sinaimg.cn` 图片请求补 `Referer`（规则 `initiatorDomains` 限扩展 ID），依赖已声明的 host_permissions，不新增用户可见的权限提示。
+- `host_permissions` 只列必要域名，不用 `<all_urls>`。模型 API 域名走 `optional_host_permissions`，保存或测试设置时按需申请。`<all_urls>` 只作为可选权限，用户开启截图存档时才申请（`captureVisibleTab` 只认它或 activeTab）。`declarativeNetRequestWithHostAccess` 只用于给扩展自己的 `*.sinaimg.cn` 图片请求补 `Referer`（规则 `initiatorDomains` 限扩展 ID），依赖已声明的 host_permissions，不新增用户可见的权限提示。`webRequest`（v0.24.8）只用于解析短链时读中间跳转地址，无权限提示。
 - 产品主名称不使用「小红书」「Xiaohongshu」，避免商标问题。
 - 商店描述要回应单一用途政策。
 - `PRIVACY_POLICY.md` 必须如实披露所有数据流向：模型 API、飞书、xhslink.cn / xhslink.com 短链解析。
@@ -84,7 +84,7 @@
 - **微博图床防盗链**：`*.sinaimg.cn` 对带浏览器 UA、但没有 `weibo.com` Referer 的请求返回 403。扩展页面与后台发起的 fetch 不带 Referer，`fetch` 的 `referrer` 选项与 `XHR.setRequestHeader("Referer")` 都会被浏览器丢掉，只能用 `media-access.js` 的 `declarativeNetRequest` 动态规则补（`initiatorDomains` 用 `chrome.runtime.id`，只改本扩展自己的请求）。`archive.js` 的 `collectMediaFiles` 与 `ai-pipeline.js` 的 `imageToDataUrl` 在 fetch 前都 await 规则就绪；以后新增读取平台图片的入口也要先 await，否则微博配图会静默失败（图片识别失败只降级为纯文字概括，界面上看不出来）。
 - **消息来源校验**：`EXTENSION_PAGE_MESSAGES` 只接受插件页面发出的消息，内容脚本消息只接受来自帖文页的。新增消息要加入对应集合。`XHS_ARCHIVE_PAGE_READY` 与 `XHS_ARCHIVE_FRAME` 由面板直接接收（后台不处理），面板按发送页签与登记的 pageSessionId 校验；`XHS_ARCHIVE_FRAME` 只有发起采集的面板才回复（异步 sendResponse），其他面板不回。
 - **帖子 ID**：小红书为 24 位十六进制，取自 `/explore/<id>` 或 `/discovery/item/<id>`。微博为 `mblogid`；URL 路径是纯数字 mid 时视为无法解析。
-- **短链**：支持 `xhslink.cn` 与 `xhslink.com`（v0.24.6 起，判断集中在 `panel.js` / `service-worker.js` 的 `isXhsShortLinkHost`）。后台解析时不携带登录信息（`credentials: "omit"`），`.cn` 实测落到登录页，帖子 ID 在 `redirectPath` 参数里。v0.24.7 起整条落地地址逐层解码（`xhsNoteIdFromEncodedText`）；仍停在短链域名时整页找跳转地址（`xhsNoteIdFromShortLinkPage`），落到小红书站内只读 meta；解析不出时返回 `landing`（域名+路径），面板提示里显示。
+- **短链**：支持 `xhslink.cn` 与 `xhslink.com`（v0.24.6 起，判断集中在 `panel.js` / `service-worker.js` 的 `isXhsShortLinkHost`）。后台解析时不携带登录信息（`credentials: "omit"`），`.cn` 实测落到登录页，帖子 ID 在 `redirectPath` 参数里。v0.24.7 起整条落地地址逐层解码（`xhsNoteIdFromEncodedText`）；仍停在短链域名时整页找跳转地址（`xhsNoteIdFromShortLinkPage`），落到小红书站内只读 meta；解析不出时返回 `landing`（域名+路径），面板提示里显示。v0.24.8 起 `watchShortLinkRedirects` 用 `webRequest.onBeforeRedirect`（只读，tabId -1 且从这条短链开始的请求）记录中间跳转：`.com` 短链匿名访问最终落到 `/404`，ID 只在第一跳 `/discovery/item/<ID>` 里。
 
 ## 开发环境
 

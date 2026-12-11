@@ -153,11 +153,11 @@ const api = context.SHUYE_AGENT_API;
   cookieValue = null;
   await assert.rejects(() => api.captureTab({ noteId: NOTE_ID }), /未登录/);
 
-  // 不新增权限，不开放给网页或其他扩展
+  // 不新增权限，不开放给网页或其他扩展（webRequest 是 v0.24.8 短链解析读中间跳转用的，与自动化入口无关）
   const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
   assert.ok(!("externally_connectable" in manifest), "自动化入口不应通过 externally_connectable 开放");
   assert.deepEqual(manifest.permissions, [
-    "activeTab", "clipboardWrite", "cookies", "declarativeNetRequestWithHostAccess", "scripting", "sidePanel", "storage"
+    "activeTab", "clipboardWrite", "cookies", "declarativeNetRequestWithHostAccess", "scripting", "sidePanel", "storage", "webRequest"
   ]);
   const agentSource = fs.readFileSync(path.join(root, "agent-api.js"), "utf8");
   assert.doesNotMatch(agentSource, /onMessageExternal|addEventListener\(\s*["']message/, "入口不应监听外部或页面消息");
