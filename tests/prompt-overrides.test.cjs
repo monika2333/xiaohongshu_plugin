@@ -111,6 +111,16 @@ for (const key of ["textSystem", "mergeSystem"]) {
   assert.match(XhsPrompts[key], /证据里没有的要素直接略过/, `${key} 谁何时何地不应变成缺失清单`);
 }
 
+// —— 视频帖直接写视频内容，不交代“字幕称”；界面标识与 AI 标注不写、不猜 ——
+for (const key of ["textSystem", "mergeSystem"]) {
+  assert.match(XhsPrompts[key], /直接写视频讲了或展示了什么/, `${key} 视频内容应直接陈述`);
+  assert.match(XhsPrompts[key], /不写“视频字幕称”/, `${key} 不应写“视频字幕称”`);
+  assert.doesNotMatch(XhsPrompts[key], /引用时保持归因/, `${key} 不应再要求字幕归因`);
+  assert.match(XhsPrompts[key], /“AI生成”之类的内容标注/, `${key} 不应写内容标注`);
+}
+assert.match(XhsPrompts.visionSystem, /不要写成“字幕称……”/, "截帧字幕应写成视频内容");
+assert.match(XhsPrompts.visionSystem, /不能猜测图中带有“AI生成”之类的标注/, "图片识别不应凭画面猜测标注");
+
 // —— 推断所需证据：发帖人的简短回复挂在被回复的评论下，并带作者标识 ——
 const threadEvidence = XhsAi.buildEvidence({
   source: { platform: "xiaohongshu", noteId: "note-thread" },
