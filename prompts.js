@@ -93,6 +93,8 @@
   const TOPIC_TAGS_USAGE = "话题标签，只用于理解事件和查明涉事主体，不写进概括";
   const COMMENTS_USAGE = "comments 是网民评论，只用于归纳 opinion_points，不写进 event_summary；其中发帖人的回复按写作规则使用。";
 
+  const NO_COMMENTS_USAGE = "没有读到网民评论：opinion_points 返回空数组，标题不写网民关注、热议或质疑。";
+
   const CONNECTION_TEST = "这是连接测试。请只回答 OK。";
   const VISION_CONNECTION_TEST = "这是图片识别连接测试。图中色块是什么颜色？只回答颜色。";
 
@@ -108,6 +110,7 @@
     screenshotInstruction,
     topicTagsUsage: TOPIC_TAGS_USAGE,
     commentsUsage: COMMENTS_USAGE,
+    noCommentsUsage: NO_COMMENTS_USAGE,
     connectionTest: CONNECTION_TEST,
     visionConnectionTest: VISION_CONNECTION_TEST
   });

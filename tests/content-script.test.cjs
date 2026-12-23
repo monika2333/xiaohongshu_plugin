@@ -718,6 +718,17 @@ function captureFromDelayedPage(detailRoot, timing = {}, archiveRespond = null, 
   assert.ok(zeroRun.progressMessages.some((message) => message.detail === "该帖没有评论"));
   assert.ok(Date.now() - zeroRunStart < 3000, "确认没有评论后应立即结束，不再空等");
 
+  // 3b) 没有「共 N 条评论」、按钮只显示「评论」二字：同样是没有评论，不算评论缺失
+  const zeroLabel = captureFromDelayedPage(createDelayedDetailRoot({
+    countsTexts: ["102", "收藏", "评论"],
+    totalCountText: "",
+    commentCount: 0
+  }), { commentAreaWaitMs: 300, scrollWaitMs: 30 });
+  const zeroLabelRun = await zeroLabel.run({ limit: 50 });
+  assert.equal(zeroLabelRun.response.ok, true);
+  assert.equal(zeroLabelRun.response.payload.interactions.comments.raw, "评论");
+  assert.equal(zeroLabelRun.response.payload.uncertainties, undefined);
+
   // 4) 评论接口慢：滚动到底但一条评论都没出现时，在宽限上限内继续等而不是判「到底」
   const slowComments = captureFromDelayedPage(createDelayedDetailRoot({ commentsDelayMs: 600 }), { scrollWaitMs: 30 });
   const slowRun = await slowComments.run();

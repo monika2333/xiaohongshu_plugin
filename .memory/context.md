@@ -1,7 +1,7 @@
 # 项目上下文
 
 > 本文件反映项目**当前**状态。事实变化时改写对应段落，不追加流水账。
-> 最近更新：2026-12-13（v0.24.9 视频帖写法与界面标注幻觉）
+> 最近更新：2026-12-23（v0.24.10 没有评论时的写法）
 
 ## 产品概况
 
@@ -9,7 +9,7 @@
 - 功能：采集小红书、微博帖文的正文、图片、视频字幕与前 50 条一级评论，调用用户自备的 OpenAI-compatible 模型（默认文字与图片共用一个模型、只填一份 Key，可在设置里分开配置），生成「★标题 + 一段正文 + 平台与链接」的固定格式舆情简报。
 - 支持：单条概括、最多 5 条跨平台合并概括、已删帖文的截图识别、分享短链自动识别、概括历史（本机 100 条）、飞书自动推送、可选的截图存档（帖文页截图与配图存到用户自选文件夹）。
 - 发布：已上架 Microsoft Edge Add-ons（扩展 ID `hiafnpkhaeignkaealneapnangmbjedj`）与 Chrome Web Store。
-- 当前版本：0.24.9。更早的演进见 `git log`。
+- 当前版本：0.24.10。更早的演进见 `git log`。
 
 ## 硬约束（合规与商店）
 
@@ -52,7 +52,7 @@
 
 ## 关键约定（改代码前必读）
 
-- **程序写，模型不写**：结果里的日期、互动数、来源链接都由程序渲染，不交给模型生成。
+- **程序写，模型不写**：结果里的日期、互动数、来源链接都由程序渲染，不交给模型生成。计数为 0 时小红书按钮显示「赞」「评论」等文字而不是数字，取数统一走 `readMetric` / `readCommentMetric`：确认没有评论写「暂无评论」，没读到就不写；证据里没有评论时 `parseOpinionPoints` 丢弃网民观点。
 - **链接只写 `source.givenUrl`**，永远不改 `source.url`。`source.url` 会进入证据和缓存键，改了会触发重新调用模型。例外是截图 payload 的**创建时**：暂存卡上挂着的链接经 `XHS_AI_SCREENSHOT_RECOGNIZE`/`_ADD` 的 `sourceUrl` 字段写入 `source.url`（先于任何模型调用，无缓存失效问题）；事后补链接（含识别期间才选定的链接，落地后走 `XHS_AI_MERGE_SET_LINK`）仍只写 `givenUrl`。
 - **补链接不调用模型、不自动重复推送**：用结果里已有的 `structured` 重新渲染，并按 `historyId` 同步历史。合并结果只有在条目集合（`itemIds`）未变时才原地重渲染。生成进行中贴入的待补链接会延迟推送：后台先记 `notification = { status: "deferred" }`，面板 relink 后调 `XHS_AI_NOTIFY_FEISHU_RESULT` 用最终文本补发，一次生成仍只有一条消息；已经发送过之后再补链接/编辑不自动重发，结果卡显示「飞书里仍是旧版本」+ 飞书图标红点，点图标重发当前文本。结果对象带 `renderedText`（程序最后一次渲染的干净文本），后台按 `text !== renderedText` 判断是否被手工编辑；编辑过就只替换来源后缀或旧链接，两者都找不到时保持用户文本并返回 `linkApplied: "kept"`，不整段覆盖。历史始终写干净的重渲染文本。
 - **飞书发送状态**：`notification.status` 为 `sent | failed | deferred`；成功时带 `sentText`（实际发送的文本），用于判断结果卡/历史里是否还是旧版本。后台推送前用 `XHS_AI_QUERY_PENDING_LINK` 向面板同步查询待补链接（面板有 pending 就答 true，即使已切走；无 pending 时只有 `activeTabId` 匹配才答 false，避免多窗口里非属主抢先答 false；合并任务只由运行它的面板应答），延迟补发走 `XHS_AI_NOTIFY_FEISHU_RESULT`。补发期间按 `historyId` 记录在途，点图标提示“正在推送飞书，请稍候”，避免第二条；更新历史与工作流快照里的 `notification` 时不广播 `XHS_AI_WORKFLOW_STATE`，避免覆盖面板当前编辑。

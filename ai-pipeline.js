@@ -737,7 +737,16 @@
     const compacted = (comments || []).slice(0, COMMENT_LIMIT).map((comment) => compactComment(comment));
     return compacted.length
       ? { commentsUsage: XhsPrompts.commentsUsage, comments: compacted }
-      : { comments: [] };
+      : { commentsUsage: XhsPrompts.noCommentsUsage, comments: [] };
+  }
+
+  // 网民观点只能来自评论：一条评论都没有时，模型仍可能把正文改写成「部分网民反映……」，一律丢弃。
+  function parseOpinionPoints(parsed, hasComments) {
+    if (!hasComments || !Array.isArray(parsed.opinion_points)) return [];
+    return parsed.opinion_points
+      .slice(0, 4)
+      .map((item) => cleanText(item, 500))
+      .filter(Boolean);
   }
 
   async function createTextSummary(payload, vision, config, apiKey) {
@@ -764,10 +773,7 @@
     return {
       headline: cleanText(parsed.headline, 160).replace(/^★\s*/, ""),
       eventSummary: cleanText(parsed.event_summary, 1800),
-      opinionPoints: (Array.isArray(parsed.opinion_points) ? parsed.opinion_points : [])
-        .slice(0, 4)
-        .map((item) => cleanText(item, 500))
-        .filter(Boolean)
+      opinionPoints: parseOpinionPoints(parsed, evidence.comments.length > 0)
     };
   }
 
@@ -787,9 +793,43 @@
       .replace(/^(?:刚刚|今天|昨天|前天|[零一二三四五六七八九十两\d]+\s*(?:分钟|小时|天|日)前)[，,、：:\s]*/, "");
   }
 
-  function formatMetric(raw, value) {
-    if (raw != null && cleanText(raw)) return cleanText(raw);
-    return Number.isFinite(value) ? String(value) : "";
+  // 计数为 0 时，小红书按钮上显示的是「赞」「评论」等文字而不是数字，不能当成数字写进结果。
+  const ZERO_COMMENT_LABEL = /^(?:评论|抢首评|暂无评论)$/;
+
+  // 返回 { text, value }；读不到数字时返回 null。text 保留页面上的写法（如「1.2万」）。
+  function readMetric(raw, value) {
+    const text = cleanText(raw);
+    const count = Number.isFinite(value) ? value : parseEngagementCount(text);
+    if (!Number.isFinite(count)) return null;
+    return { text: /^[\d.,]+\s*[万千wk]?\+?$/i.test(text) ? text : String(count), value: count };
+  }
+
+  // 评论数：value 为 0 表示确认没有评论，null 表示没读到。实际读到了评论时不认 0。
+  function readCommentMetric(payload) {
+    const interactions = payload?.interactions || {};
+    const metrics = [
+      readMetric(interactions.comments?.raw, interactions.comments?.value),
+      readMetric(interactions.displayedCommentTotalRaw, interactions.displayedCommentTotal)
+    ];
+    const positive = metrics.find((metric) => metric?.value > 0);
+    if (positive) return positive;
+    if (payload?.commentExport?.comments?.length) return null;
+    const saysZero = metrics.some((metric) => metric?.value === 0) ||
+      [interactions.comments?.raw, interactions.displayedCommentTotalRaw]
+        .some((raw) => ZERO_COMMENT_LABEL.test(cleanText(raw)));
+    return saysZero ? { text: "0", value: 0 } : null;
+  }
+
+  // likes、comments 为空表示没有或没读到，不写；noComments 表示确认没有评论。
+  function renderEngagement({ plural = false, likes = "", comments = "", noComments = false }) {
+    const subject = plural ? "截至目前，上述帖文" : "截至目前，该帖文";
+    const total = plural ? "共" : "";
+    if (likes) {
+      const tail = comments ? `、${comments}条评论` : noComments ? "、暂无评论" : "";
+      return `${subject}${total}获${likes}次点赞${tail}。`;
+    }
+    if (comments) return `${subject}${total}有${comments}条评论。`;
+    return noComments ? `${subject}暂无评论。` : "";
   }
 
   // 结果末尾程序写入的来源后缀；补链接时单独复用它做局部替换。
@@ -801,15 +841,13 @@
   }
 
   function renderSummary(structured, payload) {
-    const likes = formatMetric(payload.interactions?.likes?.raw, payload.interactions?.likes?.value);
-    const comments = formatMetric(
-      payload.interactions?.comments?.raw || payload.interactions?.displayedCommentTotalRaw,
-      payload.interactions?.comments?.value ?? payload.interactions?.displayedCommentTotal
-    );
-    let engagement = "";
-    if (likes && comments) engagement = `截至目前，该帖文获${likes}次点赞、${comments}条评论。`;
-    else if (likes) engagement = `截至目前，该帖文获${likes}次点赞。`;
-    else if (comments) engagement = `截至目前，该帖文有${comments}条评论。`;
+    const likes = readMetric(payload.interactions?.likes?.raw, payload.interactions?.likes?.value);
+    const comments = readCommentMetric(payload);
+    const engagement = renderEngagement({
+      likes: likes?.value > 0 ? likes.text : "",
+      comments: comments?.value > 0 ? comments.text : "",
+      noComments: comments?.value === 0
+    });
 
     const sourceUrl = sourceLink(payload?.source);
     const evidenceUrls = [...new Set([sourceUrl, cleanText(payload?.source?.url)].filter(Boolean))];
@@ -995,10 +1033,7 @@
     return {
       headline: cleanText(parsed.headline, 160).replace(/^★\s*/, ""),
       eventSummary: cleanText(parsed.event_summary, 2400),
-      opinionPoints: (Array.isArray(parsed.opinion_points) ? parsed.opinion_points : [])
-        .slice(0, 4)
-        .map((item) => cleanText(item, 500))
-        .filter(Boolean)
+      opinionPoints: parseOpinionPoints(parsed, evidence.posts.some((post) => post.comments.length > 0))
     };
   }
 
@@ -1035,6 +1070,7 @@
     let likesKnown = 0;
     let commentsTotal = 0;
     let commentsKnown = 0;
+    let commentsZero = 0;
     let earliest = null;
 
     for (const payload of payloads) {
@@ -1047,24 +1083,24 @@
         likesTotal += likes;
         likesKnown += 1;
       }
-      const comments = payload.interactions?.comments?.value ?? payload.interactions?.displayedCommentTotal;
-      if (Number.isFinite(comments) && comments > 0) {
-        commentsTotal += comments;
+      const comments = readCommentMetric(payload);
+      if (comments?.value > 0) {
+        commentsTotal += comments.value;
         commentsKnown += 1;
+      } else if (comments) {
+        commentsZero += 1;
       }
       const date = resolvePublishedDate(payload);
       if (date?.iso && (!earliest || date.iso < earliest.iso)) earliest = date;
     }
 
-    const singular = payloads.length === 1;
-    let engagement = "";
-    if (singular) {
-      if (likesKnown && commentsKnown) engagement = `截至目前，该帖文获${likesTotal}次点赞、${commentsTotal}条评论。`;
-      else if (likesKnown) engagement = `截至目前，该帖文获${likesTotal}次点赞。`;
-      else if (commentsKnown) engagement = `截至目前，该帖文有${commentsTotal}条评论。`;
-    } else if (likesKnown && commentsKnown) engagement = `截至目前，上述帖文共获${likesTotal}次点赞、${commentsTotal}条评论。`;
-    else if (likesKnown) engagement = `截至目前，上述帖文共获${likesTotal}次点赞。`;
-    else if (commentsKnown) engagement = `截至目前，上述帖文共有${commentsTotal}条评论。`;
+    const engagement = renderEngagement({
+      plural: payloads.length > 1,
+      likes: likesKnown ? String(likesTotal) : "",
+      comments: commentsKnown ? String(commentsTotal) : "",
+      // 每条都确认没有评论才写「暂无评论」，有一条没读到就不下结论
+      noComments: commentsZero > 0 && commentsZero === payloads.length
+    });
 
     let eventBody = stripUrls(structured.eventSummary, stripList);
     eventBody = withoutLeadingPublishDate(eventBody);

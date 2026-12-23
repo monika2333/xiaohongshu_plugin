@@ -1031,7 +1031,61 @@ const payload = {
   const tagEvidenceKeys = Object.keys(tagEvidence);
   assert.equal(tagEvidenceKeys.indexOf("commentsUsage") + 1, tagEvidenceKeys.indexOf("comments"));
   assert.equal(sceneEvidence.note.topicTags.tags[0], "火灾");
-  assert.equal(sceneEvidence.commentsUsage, undefined, "没有评论时不附用途说明");
+  assert.equal(sceneEvidence.commentsUsage, context.XhsPrompts.noCommentsUsage, "没有评论时说明不要写网民观点");
+
+  // —— v0.24.10：没有评论时写「暂无评论」；按钮文字「赞」「评论」不当成数字；没有评论就没有网民观点 ——
+  const metricPayload = (likesRaw, commentsRaw, extra = {}) => ({
+    source: { platform: "xiaohongshu", noteId: "metric-note" },
+    note: { title: "标题", content: "正文" },
+    media: { images: [] },
+    interactions: {
+      likes: { raw: likesRaw, value: /\d/.test(likesRaw || "") ? Number.parseInt(likesRaw, 10) : null },
+      comments: { raw: commentsRaw, value: /\d/.test(commentsRaw || "") ? Number.parseInt(commentsRaw, 10) : null },
+      ...extra
+    },
+    commentExport: { comments: [] }
+  });
+  const metricStructured = { headline: "标题", eventSummary: "正文", opinionPoints: [] };
+  const engagementOf = (item) => context.XhsAi.renderSummary(metricStructured, item).match(/正文。(.*?)（/)[1];
+  const mergedEngagementOf = (...items) => context.XhsAi.renderMergedSummary(metricStructured, items).match(/正文。(.*?)（/)[1];
+  assert.equal(engagementOf(metricPayload("102", "评论")), "截至目前，该帖文获102次点赞、暂无评论。");
+  assert.equal(engagementOf(metricPayload("102", "0")), "截至目前，该帖文获102次点赞、暂无评论。");
+  assert.equal(engagementOf(metricPayload("102", null, {
+    displayedCommentTotalRaw: "共 0 条评论", displayedCommentTotal: 0
+  })), "截至目前，该帖文获102次点赞、暂无评论。");
+  assert.equal(engagementOf(metricPayload("赞", "评论")), "截至目前，该帖文暂无评论。");
+  assert.equal(engagementOf(metricPayload("赞", "7")), "截至目前，该帖文有7条评论。");
+  assert.equal(engagementOf(metricPayload("102", null)), "截至目前，该帖文获102次点赞。", "没读到评论数时不下「暂无」的结论");
+  assert.equal(engagementOf(metricPayload("102", null, {
+    displayedCommentTotalRaw: "共 67 条评论", displayedCommentTotal: 67
+  })), "截至目前，该帖文获102次点赞、67条评论。");
+  const staleButton = metricPayload("102", "评论");
+  staleButton.commentExport.comments = [{ content: "有评论" }];
+  assert.equal(engagementOf(staleButton), "截至目前，该帖文获102次点赞。", "读到了评论就不能写暂无评论");
+  assert.equal(mergedEngagementOf(metricPayload("102", "评论")), "截至目前，该帖文获102次点赞、暂无评论。");
+  assert.equal(mergedEngagementOf(metricPayload("102", "评论"), metricPayload("3", "评论")), "截至目前，上述帖文共获105次点赞、暂无评论。");
+  assert.equal(mergedEngagementOf(metricPayload("102", "评论"), metricPayload("3", "8")), "截至目前，上述帖文共获105次点赞、8条评论。");
+  assert.equal(mergedEngagementOf(metricPayload("102", "评论"), metricPayload("3", null)), "截至目前，上述帖文共获105次点赞。");
+
+  const fetchBeforeNoComments = context.fetch;
+  context.fetch = async () => ({
+    ok: true,
+    status: 200,
+    text: async () => JSON.stringify({ choices: [{ message: { content: JSON.stringify({
+      headline: "标题", event_summary: "正文", opinion_points: ["部分网民反映问题"]
+    }) } }] })
+  });
+  const noCommentPayload = metricPayload("102", "评论");
+  const withCommentPayload = metricPayload("102", "1");
+  withCommentPayload.commentExport.comments = [{ content: "确实有问题" }];
+  const summaryArgs = [context.XhsAi.DEFAULT_CONFIG, { textApiKey: "test-key" }];
+  const noCommentSummary = await context.XhsAi.summarize(noCommentPayload, ...summaryArgs);
+  assert.equal(noCommentSummary.structured.opinionPoints.length, 0);
+  assert.doesNotMatch(noCommentSummary.text, /部分网民/);
+  assert.match((await context.XhsAi.summarize(withCommentPayload, ...summaryArgs)).text, /1条评论。部分网民反映问题。/);
+  assert.doesNotMatch((await context.XhsAi.summarizeMerged([noCommentPayload, noCommentPayload], ...summaryArgs)).text, /部分网民/);
+  assert.match((await context.XhsAi.summarizeMerged([noCommentPayload, withCommentPayload], ...summaryArgs)).text, /部分网民反映问题。/);
+  context.fetch = fetchBeforeNoComments;
 
   const mergedRender = context.XhsAi.renderMergedSummary({
     headline: "网传某校学生发表不当言论引争议",

@@ -699,9 +699,12 @@
       textOf(root, ".chat-wrapper .count");
     const comments = collectTopLevelComments(root, options.limit);
     const frameImages = collectNoteMedia(root, videoEvidence);
-    // 「应该有评论但没读到」时如实注明；评论总数确认为 0（page_exhausted）不算缺失
+    const commentInteraction = getInteraction(root, ".interact-container .chat-wrapper, .interactions .chat-wrapper");
+    // 「应该有评论但没读到」时如实注明；评论总数确认为 0（page_exhausted），
+    // 或评论按钮上没有数字、只显示「评论」（小红书 0 评论时的样子）不算缺失
+    const buttonSaysZero = /^(?:评论|抢首评)$/.test(commentInteraction.raw || "");
     const uncertainties = [...(videoEvidence?.warnings || [])];
-    if (!comments.length &&
+    if (!comments.length && !buttonSaysZero &&
         ["comment_scroller_missing", "comment_load_timeout"].includes(loadingResult.reason)) {
       uncertainties.push("评论未能读取，评论内容缺失。");
     }
@@ -732,7 +735,7 @@
       interactions: {
         likes: getInteraction(root, ".interact-container .like-wrapper, .interactions .like-wrapper"),
         collects: getInteraction(root, ".interact-container .collect-wrapper, .interactions .collect-wrapper"),
-        comments: getInteraction(root, ".interact-container .chat-wrapper, .interactions .chat-wrapper"),
+        comments: commentInteraction,
         displayedCommentTotalRaw: displayedCommentRaw || null,
         displayedCommentTotal: normalizeCount(displayedCommentRaw)
       },
