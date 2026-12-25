@@ -207,8 +207,12 @@ const payload = {
   assert.doesNotMatch(context.XhsPrompts.textSystem, /图片证据是正文的补充/);
   assert.match(context.XhsPrompts.mergeSystem, /发帖人的补充说明只在带来新事实/);
   // 补充委托：合并正文点名发帖人，评论只进观点区，观点条要求与单帖对齐
-  assert.match(context.XhsPrompts.mergeSystem, /以首帖发帖人引出（写法同上）/);
-  assert.match(context.XhsPrompts.mergeSystem, /后续帖文提供新信息、事件新进展或不同说法时同样写明其发帖人/);
+  // v0.24.11：每位发帖人都要点名，没有新信息的也不能省略
+  assert.match(context.XhsPrompts.mergeSystem, /每条帖文的发帖人都要在 event_summary 中点名，没有新信息的也不能省略/);
+  assert.match(context.XhsPrompts.mergeSystem, /以发帖人引出，并点名全部发帖人（写法同上）/);
+  assert.match(context.XhsPrompts.mergeSystem, /共同内容只写这几位发帖人都说过的/);
+  assert.match(context.XhsPrompts.mergeSystem, /author 为空的帖文写作“另一名小红书平台用户”/);
+  assert.doesNotMatch(context.XhsPrompts.mergeSystem, /没有增量的帖文不必逐一交代/);
   assert.match(context.XhsPrompts.mergeSystem, /评论区内容全部归纳到 opinion_points，不在正文里写“评论中……”/);
   assert.match(context.XhsPrompts.mergeSystem, /一句话写完，不超过50字/);
   assert.match(context.XhsPrompts.mergeSystem, /不照搬口语化表达/);
