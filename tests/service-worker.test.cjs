@@ -193,6 +193,10 @@ const payload = {
   // v0.15.0 写作提示词：发帖人写法带中文引号；补充说明与转述标准收紧
   assert.match(context.XhsPrompts.textSystem, /用中文引号括起的 @昵称/);
   assert.match(context.XhsPrompts.mergeSystem, /用中文引号括起的 @昵称/);
+  // v0.24.12：单帖正文开头必须点名发帖人，转发通知类帖文也不例外
+  assert.match(context.XhsPrompts.textSystem, /event_summary 开头必须点名发帖人，任何类型的帖文都不例外，不能只写“发帖人称”“发帖称”/);
+  assert.match(context.XhsPrompts.textSystem, /点名发帖人后直接客观转述材料内容/);
+  assert.match(context.XhsPrompts.textSystem, /event_summary：[^\n]*开头点名发帖人（写法同上/);
   assert.doesNotMatch(context.XhsPrompts.textSystem, /以平台用户“@用户名”引出/);
   assert.doesNotMatch(context.XhsPrompts.textSystem, /叙事中相应写作/);
   assert.doesNotMatch(context.XhsPrompts.mergeSystem, /及其“@用户名”/);
